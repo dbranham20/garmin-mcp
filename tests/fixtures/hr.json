@@ -1,0 +1,29 @@
+{
+ "calendarDate": "2025-04-15",
+ "maxHeartRate": 120,
+ "minHeartRate": 50,
+ "restingHeartRate": 56,
+ "lastSevenDaysAvgRestingHeartRate": 55,
+ "heartRateValues": [
+  [
+   1744689600000,
+   60
+  ],
+  [
+   1744689720000,
+   58
+  ],
+  [
+   1744704000000,
+   80
+  ],
+  [
+   1744725600000,
+   null
+  ],
+  [
+   1744758000000,
+   66
+  ]
+ ]
+}

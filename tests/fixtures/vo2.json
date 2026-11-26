@@ -1,0 +1,9 @@
+{
+ "generic": {
+  "calendarDate": "2025-04-14",
+  "vo2MaxPreciseValue": 44.3,
+  "vo2MaxValue": 44.0,
+  "sport": "RUNNING"
+ },
+ "cycling": null
+}

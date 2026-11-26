@@ -1,0 +1,45 @@
+{
+ "calendarDate": "2025-04-13",
+ "sleepTimeSeconds": 27000,
+ "napTimeSeconds": 1800,
+ "sleepStartTimestampLocal": 1744500600000,
+ "sleepEndTimestampLocal": 1744528500000,
+ "deepSleepSeconds": 5400,
+ "lightSleepSeconds": 16200,
+ "remSleepSeconds": 5400,
+ "awakeSleepSeconds": 900,
+ "averageSpO2Value": 96.0,
+ "lowestSpO2Value": 91,
+ "averageRespirationValue": 14.0,
+ "awakeCount": 2,
+ "avgSleepStress": 18.0,
+ "avgHeartRate": 58.0,
+ "sleepScoreFeedback": "NEGATIVE_LONG_BUT_NOT_ENOUGH_REM",
+ "sleepScoreInsight": "NEGATIVE_LATE_BED_TIME",
+ "sleepScores": {
+  "totalDuration": {
+   "qualifierKey": "GOOD"
+  },
+  "stress": {
+   "qualifierKey": "FAIR"
+  },
+  "overall": {
+   "value": 82,
+   "qualifierKey": "GOOD"
+  },
+  "remPercentage": {
+   "value": 20,
+   "qualifierKey": "POOR"
+  },
+  "restlessness": {
+   "qualifierKey": "GOOD"
+  },
+  "deepPercentage": {
+   "value": 20,
+   "qualifierKey": "EXCELLENT"
+  }
+ },
+ "nextSleepNeed": {
+  "actual": 480
+ }
+}

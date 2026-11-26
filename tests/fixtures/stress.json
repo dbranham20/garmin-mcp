@@ -1,0 +1,10 @@
+{
+ "calendarDate": "2025-04-14",
+ "values": {
+  "highStressDuration": 600,
+  "lowStressDuration": 12000,
+  "overallStressLevel": 25,
+  "restStressDuration": 36000,
+  "mediumStressDuration": 3000
+ }
+}

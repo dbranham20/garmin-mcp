@@ -1,0 +1,4 @@
+mcp[cli]>=1.2,<2
+requests>=2.31
+fitdecode>=0.10
+tzdata>=2024.1

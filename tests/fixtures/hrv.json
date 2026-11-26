@@ -1,0 +1,29 @@
+{
+ "hrvSummaries": [
+  {
+   "calendarDate": "2025-04-13",
+   "weeklyAvg": 47,
+   "lastNightAvg": 43,
+   "lastNight5MinHigh": 68,
+   "baseline": {
+    "lowUpper": 40,
+    "balancedLow": 45,
+    "balancedUpper": 55
+   },
+   "status": "UNBALANCED"
+  },
+  {
+   "calendarDate": "2025-04-15",
+   "weeklyAvg": 48,
+   "lastNightAvg": 50,
+   "lastNight5MinHigh": 72,
+   "baseline": {
+    "lowUpper": 40,
+    "balancedLow": 44,
+    "balancedUpper": 55
+   },
+   "status": "BALANCED"
+  }
+ ],
+ "userProfilePk": 1
+}

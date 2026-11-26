@@ -1,0 +1,51 @@
+{
+ "activityId": 1000000001,
+ "activityName": "Example City Half Race",
+ "activityTypeDTO": {
+  "typeKey": "running"
+ },
+ "eventTypeDTO": {
+  "typeKey": "uncategorized"
+ },
+ "metadataDTO": {
+  "personalRecord": true
+ },
+ "summaryDTO": {
+  "startTimeLocal": "2025-04-05T08:00:00.0",
+  "distance": 21180.0,
+  "duration": 7500.0,
+  "elapsedDuration": 7720.0,
+  "elevationGain": 150.0,
+  "averageSpeed": 2.824,
+  "calories": 1500.0,
+  "averageHR": 155.0,
+  "maxHR": 175.0,
+  "averageRunCadence": 164.0,
+  "averagePower": 300.0,
+  "normalizedPower": 310.0,
+  "trainingEffect": 4.2,
+  "anaerobicTrainingEffect": 0.5,
+  "trainingEffectLabel": "TEMPO",
+  "activityTrainingLoad": 200.4,
+  "directWorkoutFeel": 50,
+  "directWorkoutRpe": 80,
+  "avgGradeAdjustedSpeed": 2.85,
+  "differenceBodyBattery": -30
+ },
+ "splitSummaries": [
+  {
+   "splitType": "RWD_RUN",
+   "noOfSplits": 8,
+   "distance": 20400.0,
+   "duration": 7050.0,
+   "averageSpeed": 2.894
+  },
+  {
+   "splitType": "RWD_WALK",
+   "noOfSplits": 9,
+   "distance": 780.0,
+   "duration": 450.0,
+   "averageSpeed": 1.733
+  }
+ ]
+}

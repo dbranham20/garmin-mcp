@@ -1,0 +1,55 @@
+{
+ "activityId": 1000000001,
+ "activityName": "Example City Half Race",
+ "startTimeLocal": "2025-04-05 08:00:00",
+ "activityType": {
+  "typeKey": "running"
+ },
+ "eventType": {
+  "typeKey": "uncategorized"
+ },
+ "isPR": true,
+ "distance": 21180.0,
+ "duration": 7500.0,
+ "elapsedDuration": 7720.0,
+ "movingDuration": 7480.0,
+ "elevationGain": 150.0,
+ "averageSpeed": 2.824,
+ "calories": 1500.0,
+ "averageHR": 155.0,
+ "maxHR": 175.0,
+ "averageRunningCadenceInStepsPerMinute": 164.0,
+ "avgPower": 300.0,
+ "normPower": 310.0,
+ "aerobicTrainingEffect": 4.2,
+ "anaerobicTrainingEffect": 0.5,
+ "trainingEffectLabel": "TEMPO",
+ "activityTrainingLoad": 200.4,
+ "differenceBodyBattery": -30,
+ "fastestSplit_1000": 320.0,
+ "fastestSplit_1609": 540.0,
+ "fastestSplit_5000": 1710.0,
+ "fastestSplit_10000": 3500.0,
+ "fastestSplit_21098": 7470.0,
+ "hrTimeInZone_1": 300.0,
+ "hrTimeInZone_2": 900.0,
+ "hrTimeInZone_3": 1800.0,
+ "hrTimeInZone_4": 4500.0,
+ "hrTimeInZone_5": 0.0,
+ "splitSummaries": [
+  {
+   "splitType": "RWD_RUN",
+   "noOfSplits": 8,
+   "distance": 20400.0,
+   "duration": 7050.0,
+   "averageSpeed": 2.894
+  },
+  {
+   "splitType": "RWD_WALK",
+   "noOfSplits": 9,
+   "distance": 780.0,
+   "duration": 450.0,
+   "averageSpeed": 1.733
+  }
+ ]
+}

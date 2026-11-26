@@ -1,0 +1,45 @@
+{
+ "activityId": 1000000002,
+ "activityName": "Easy Treadmill Run",
+ "startTimeLocal": "2025-04-10 18:00:00",
+ "activityType": {
+  "typeKey": "treadmill_running"
+ },
+ "eventType": {
+  "typeKey": "uncategorized"
+ },
+ "isPR": false,
+ "distance": 5000.0,
+ "duration": 2000.0,
+ "elapsedDuration": 2000.0,
+ "averageSpeed": 2.5,
+ "averageHR": 140.0,
+ "maxHR": 152.0,
+ "averageRunningCadenceInStepsPerMinute": 158.0,
+ "avgPower": 260.0,
+ "aerobicTrainingEffect": 2.5,
+ "anaerobicTrainingEffect": 0.0,
+ "trainingEffectLabel": "RECOVERY",
+ "activityTrainingLoad": 45.0,
+ "hrTimeInZone_1": 200.0,
+ "hrTimeInZone_2": 1200.0,
+ "hrTimeInZone_3": 600.0,
+ "hrTimeInZone_4": 0.0,
+ "hrTimeInZone_5": 0.0,
+ "splitSummaries": [
+  {
+   "splitType": "RWD_RUN",
+   "noOfSplits": 5,
+   "distance": 4600.0,
+   "duration": 1780.0,
+   "averageSpeed": 2.584
+  },
+  {
+   "splitType": "RWD_WALK",
+   "noOfSplits": 6,
+   "distance": 400.0,
+   "duration": 220.0,
+   "averageSpeed": 1.818
+  }
+ ]
+}

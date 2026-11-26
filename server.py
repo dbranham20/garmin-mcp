@@ -1,0 +1,371 @@
+"""Read-only MCP server for the official Garmin Connect Personal API.
+
+Auth: a Personal API key (https://connect.garmin.com/app/settings/personalApiToken) is exchanged for a
+24-hour bearer token (see client.py). Nothing is ever written back to Garmin.
+
+Every data tool returns compact, readable JSON by default; pass raw=true for Garmin's full response.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+
+import analysis
+import client
+import data
+import fit
+import fmt
+from client import GarminError
+
+HTTP_MODE = os.environ.get("MCP_TRANSPORT", "stdio").lower() in ("http", "streamable-http")
+SECRET = os.environ.get("MCP_SECRET", "").strip()
+if HTTP_MODE:
+    # The secret path segment is the only thing protecting your health data, so insist on a strong one.
+    if len(SECRET) < 32 or not re.fullmatch(r"[A-Za-z0-9_-]+", SECRET):
+        raise SystemExit(
+            "MCP_SECRET must be at least 32 characters of A-Z a-z 0-9 _ - when MCP_TRANSPORT=http. "
+            'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
+        )
+    mcp = FastMCP(
+        "garmin-personal",
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", "8000")),
+        streamable_http_path=f"/{SECRET}/mcp",
+        stateless_http=True,
+        # WARNING keeps uvicorn from access-logging request paths, which contain the secret.
+        log_level="WARNING",
+    )
+else:
+    mcp = FastMCP("garmin-personal")
+
+Result = dict[str, Any]
+MAX_RANGE_DAYS = 366
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _d(value: str) -> date:
+    if not _DATE.match(value or ""):
+        raise GarminError(f"Dates must be YYYY-MM-DD, got {value!r}")
+    return date.fromisoformat(value)
+
+
+def _range(start: str, end: str) -> tuple[date, date]:
+    s, e = _d(start), _d(end)
+    if e < s:
+        raise GarminError("end date is before start date")
+    if (e - s).days > MAX_RANGE_DAYS:
+        raise GarminError(f"Range too large; keep it to {MAX_RANGE_DAYS} days or fewer.")
+    return s, e
+
+
+def _wrap(raw: bool, payload: Any, compact) -> Result:
+    if raw:
+        return payload if isinstance(payload, dict) else {"data": payload}
+    return compact(payload)
+
+
+def _each(fn):
+    """Apply a per-day compactor to either one response or a list of them."""
+
+    def run(payload: Any) -> Result:
+        if isinstance(payload, list):
+            return {"days": [fn(p) for p in payload]}
+        return fn(payload)
+
+    return run
+
+
+# ------------------------------------------------------------------ basic tools
+
+
+@mcp.tool()
+def today() -> Result:
+    """Today's date and time in the user's timezone (set USER_TZ on the server; default America/New_York)."""
+    n = fmt.now_local()
+    return {"date": n.date().isoformat(), "weekday": n.strftime("%A"), "time": fmt.clock(n), "timezone": str(fmt.USER_TZ)}
+
+
+@mcp.tool()
+def get_profile(raw: bool = False) -> Result:
+    """User profile settings (units, birth year, etc.)."""
+    return _wrap(raw, client.get("/userprofile-service/userprofile/settings"), fmt.shrink)
+
+
+@mcp.tool()
+def get_daily_summaries(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Daily wellness summaries for an inclusive date range (YYYY-MM-DD): steps, calories, resting HR, stress, body battery, SpO2."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, data.daily_range(s, e), fmt.compact_daily_summaries)
+
+
+@mcp.tool()
+def get_sleep(day: str, raw: bool = False) -> Result:
+    """Sleep for the night ending on this date: score, stages, bed/wake times, SpO2, respiration, Garmin's feedback."""
+    d = _d(day)
+    payload = client.get("/sleep-service/sleep/dailySleep", {"date": d.isoformat()})
+    return _wrap(raw, payload, lambda p: fmt.compact_sleep(p) or {"note": f"No sleep recorded for {d}"})
+
+
+@mcp.tool()
+def get_sleep_summaries(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Per-night sleep summaries for an inclusive date range. Nights with no data are omitted."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, data.sleep_range(s, e), fmt.compact_sleep_range)
+
+
+@mcp.tool()
+def get_hrv(day: str, raw: bool = False) -> Result:
+    """HRV summary for one date (overnight average, weekly average, baseline status)."""
+    return _wrap(raw, client.get(f"/hrv-service/hrv/{_d(day)}"), fmt.shrink)
+
+
+@mcp.tool()
+def get_hrv_summaries(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Daily HRV summaries for a date range: last-night average, weekly average, balanced range and status."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, data.hrv_range(s, e), fmt.compact_hrv_summaries)
+
+
+@mcp.tool()
+def get_body_battery(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Body Battery for a date range: charged/drained, daily high/low/latest, and the intraday curve."""
+    s, e = _range(start_date, end_date)
+    payload = client.get("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": s.isoformat(), "endDate": e.isoformat()})
+    return _wrap(raw, payload, _each(fmt.compact_body_battery))
+
+
+@mcp.tool()
+def get_stress(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Daily stress for a date range: overall level and minutes spent resting / low / medium / high."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, client.get(f"/usersummary-service/stats/stress/daily/{s}/{e}"), _each(fmt.compact_stress))
+
+
+@mcp.tool()
+def get_steps(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Daily steps, goal and distance for a date range."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, client.get(f"/usersummary-service/stats/steps/daily/{s}/{e}"), _each(fmt.compact_steps))
+
+
+@mcp.tool()
+def get_heart_rate(day: str, raw: bool = False) -> Result:
+    """Heart rate for one date: resting, 7-day resting average, min/max, and hourly averages."""
+    return _wrap(raw, data.heart_rate(_d(day)), fmt.compact_heart_rate)
+
+
+@mcp.tool()
+def get_heart_rate_zones(raw: bool = False) -> Result:
+    """Configured heart-rate zones."""
+    return _wrap(raw, client.get("/biometric-service/heartRateZones/v2"), fmt.shrink)
+
+
+@mcp.tool()
+def get_vo2_max(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """VO2 max estimates (days when the estimate changed) for a date range."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, client.get(f"/metrics-service/metrics/maxmet/daily/{s}/{e}"), fmt.compact_vo2)
+
+
+@mcp.tool()
+def get_spo2(day: str, raw: bool = False) -> Result:
+    """Pulse-ox / SpO2 for one date."""
+    return _wrap(raw, client.get(f"/wellness-service/wellness/daily/spo2acclimation/{_d(day)}"), fmt.shrink)
+
+
+@mcp.tool()
+def get_weight(start_date: str, end_date: str, raw: bool = False) -> Result:
+    """Weight and body-composition measurements for a date range."""
+    s, e = _range(start_date, end_date)
+    return _wrap(raw, client.get(f"/weight-service/weight/range/{s}/{e}", {"includeAll": "true"}), fmt.compact_weight)
+
+
+@mcp.tool()
+def get_fitness_age(day: str, raw: bool = False) -> Result:
+    """Fitness age for one date."""
+    return _wrap(raw, client.get(f"/fitnessage-service/fitnessage/v2/{_d(day)}"), fmt.shrink)
+
+
+# ------------------------------------------------------------------ activities
+
+
+@mcp.tool()
+def search_activities(
+    start: int = 0,
+    limit: int = 20,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    activity_type: str | None = None,
+    raw: bool = False,
+) -> Result:
+    """List activities, newest first. Page with start/limit (max 100). Filter by date range and activity type key (e.g. 'running')."""
+    params: dict[str, Any] = {"start": max(0, start), "limit": min(max(1, limit), 100)}
+    if start_date:
+        params["startDate"] = _d(start_date).isoformat()
+    if end_date:
+        params["endDate"] = _d(end_date).isoformat()
+    if activity_type:
+        params["activityType"] = activity_type
+    payload = client.get("/activitylist-service/activities/search/activities", params)
+    return _wrap(raw, payload, fmt.compact_activities)
+
+
+@mcp.tool()
+def get_activity(activity_id: int, raw: bool = False) -> Result:
+    """Summary of one activity by ID (from search_activities): pace, HR, power, effort, run/walk split, RPE."""
+    return _wrap(raw, data.activity_detail(activity_id), fmt.compact_activity_detail)
+
+
+@mcp.tool()
+def get_activity_laps(activity_id: int) -> Result:
+    """Per-lap table for an activity (distance, time, pace, HR, power, cadence, climb), read from its FIT file."""
+    parsed = fit.load(activity_id, client.get_bytes)
+    return {"activity_id": activity_id, **fit.lap_table(parsed)}
+
+
+@mcp.tool()
+def get_activity_splits(activity_id: int, unit: str = "mile") -> Result:
+    """Per-mile (unit='mile') or per-km (unit='km') splits with pace, HR, power, cadence and climb, plus a
+    first-half vs second-half comparison that shows whether you faded. Built from the activity's FIT file."""
+    if unit not in ("mile", "km"):
+        raise GarminError("unit must be 'mile' or 'km'")
+    parsed = fit.load(activity_id, client.get_bytes)
+    return {"activity_id": activity_id, **fit.splits(parsed, unit)}
+
+
+# ------------------------------------------------------------------ analysis
+
+
+def _load_window(today_: date, back_days: int = 150) -> list[dict]:
+    return data.activities(today_ - timedelta(days=back_days), today_)
+
+
+@mcp.tool()
+def get_training_load(days: int = 14, weeks: int = 8) -> Result:
+    """Training load picture: fitness (CTL), fatigue (ATL), form (TSB), acute:chronic load ratio, weekly mileage and
+    load for the last N weeks, and day-by-day load. Uses Garmin's per-activity training load."""
+    days, weeks = min(max(days, 1), 60), min(max(weeks, 1), 26)
+    end = fmt.today_local()
+    return analysis.training_load_report(_load_window(end), end, days=days, weeks=weeks)
+
+
+@mcp.tool()
+def morning_readiness(day: str | None = None) -> Result:
+    """One-call recovery read for today (or a given date): last night's sleep, HRV status, resting HR vs your
+    7-day average, Body Battery, and training form, with a simple rule-based verdict and the reasons behind it."""
+    d = _d(day) if day else fmt.today_local()
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        f_sleep = ex.submit(data.sleep_range, d - timedelta(days=2), d)
+        f_hrv = ex.submit(data.hrv_range, d - timedelta(days=2), d)
+        f_daily = ex.submit(data.daily_range, d - timedelta(days=1), d)
+        f_hr = ex.submit(data.heart_rate, d)
+        f_acts = ex.submit(_load_window, d)
+        sleep_nights = fmt.compact_sleep_range(f_sleep.result())["nights"]
+        hrv_days = [x for x in fmt.compact_hrv_summaries(f_hrv.result())["days"] if x.get("last_night_avg_ms") is not None]
+        daily_days = fmt.compact_daily_summaries(f_daily.result())["days"]
+        hr = fmt.compact_heart_rate(f_hr.result())
+        acts = f_acts.result()
+
+    sleep = sleep_nights[-1] if sleep_nights else None
+    hrv = hrv_days[-1] if hrv_days else None
+    with_bb = [x for x in daily_days if (x.get("body_battery") or {}).get("high") is not None]
+    bb_day = with_bb[-1] if with_bb else None
+    resting = hr.get("resting") or next((x["heart_rate"]["resting"] for x in reversed(daily_days) if (x.get("heart_rate") or {}).get("resting")), None)
+    load = analysis.snapshot(analysis.daily_loads(acts), d)
+    verdict = analysis.readiness(
+        sleep=sleep,
+        hrv=hrv,
+        resting_hr=resting,
+        resting_hr_7d=hr.get("resting_7day_avg"),
+        body_battery_high=(bb_day or {}).get("body_battery", {}).get("high"),
+        load=load,
+    )
+    out: Result = {
+        "date": d.isoformat(),
+        **verdict,
+        "sleep": sleep,
+        "hrv": hrv,
+        "resting_hr": resting,
+        "body_battery": (bb_day or {}).get("body_battery"),
+        "training": {k: load[k] for k in ("fitness_ctl", "fatigue_atl", "form_tsb", "form_read", "load_last_7d", "acute_chronic_ratio", "acute_chronic_read")},
+        "yesterday_load": round(analysis.daily_loads(acts).get(d - timedelta(days=1), 0)),
+    }
+    if sleep and sleep["date"] != d.isoformat():
+        out["sleep_note"] = f"No sleep recorded yet for {d}; using the night of {sleep['date']}."
+    return fmt.strip_nulls(out)
+
+
+@mcp.tool()
+def race_debrief(activity_id: int | None = None, tolerance_percent: int = 15, include_splits: bool = True) -> Result:
+    """Debrief a race or long effort: headline stats, how it compares with your earlier runs of similar distance
+    (pace, heart rate, efficiency, rank), the build-up and taper before it, and (from the FIT file) per-mile pacing and
+    whether you faded. With no activity_id, uses your most recent race (event type 'race' or 'race' in the name)."""
+    end = fmt.today_local()
+    history = data.activities(end - timedelta(days=730), end)
+    if activity_id is None:
+        recent = [a for a in history if fmt.is_run(a) and (a.get("distance") or 0) >= 3000]
+        races = [a for a in recent if (a.get("eventType") or {}).get("typeKey") == "race" or "race" in (a.get("activityName") or "").lower()]
+        if not races:
+            options = [fmt.compact_activity(a) for a in recent[:8]]
+            raise GarminError(f"No activity looks like a race. Pass activity_id. Recent longer runs: {options}")
+        activity_id = races[0]["activityId"]  # history is newest first
+    listed = next((a for a in history if a.get("activityId") == activity_id), {})
+    flat = {**fmt.normalize_detail(data.activity_detail(activity_id)), **listed}
+    out = analysis.debrief(flat, history, tolerance=min(max(tolerance_percent, 1), 50) / 100)
+    if include_splits:
+        try:
+            s = fit.splits(fit.load(activity_id, client.get_bytes), "mile")
+            out["pacing"] = {"halves": s["halves"], "mile_splits": s["splits"], "note": s["note"]}
+        except (fit.FitError, GarminError) as exc:
+            out["pacing"] = {"unavailable": str(exc)}
+    return out
+
+
+@mcp.tool()
+def recent_overview(days: int = 7) -> Result:
+    """One-call snapshot of the last N days (max 30): daily summaries, sleep, HRV and activities, in compact form."""
+    days = min(max(1, days), 30)
+    end = fmt.today_local()
+    start = end - timedelta(days=days - 1)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        fs = {
+            "daily": ex.submit(data.daily_range, start, end),
+            "sleep": ex.submit(data.sleep_range, start, end),
+            "hrv": ex.submit(data.hrv_range, start, end),
+            "activities": ex.submit(data.activities, start, end),
+        }
+    out: Result = {"start": start.isoformat(), "end": end.isoformat()}
+    compactors = {
+        "daily": fmt.compact_daily_summaries,
+        "sleep": fmt.compact_sleep_range,
+        "hrv": fmt.compact_hrv_summaries,
+        "activities": fmt.compact_activities,
+    }
+    for name, fut in fs.items():
+        try:
+            out[name] = compactors[name](fut.result())
+        except GarminError as exc:  # keep partial results if one endpoint fails
+            out[name] = {"error": str(exc)}
+    return out
+
+
+if HTTP_MODE:
+    from starlette.requests import Request
+    from starlette.responses import PlainTextResponse
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def health(_: Request) -> PlainTextResponse:  # for Railway's health check; reveals nothing
+        return PlainTextResponse("ok")
+
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http" if HTTP_MODE else "stdio")

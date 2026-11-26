@@ -1,0 +1,58 @@
+{
+ "data": [
+  {
+   "calendarDate": "2025-04-15",
+   "movement": {
+    "steps": {
+     "goal": 8000,
+     "value": 6000,
+     "distanceInMeters": 5000.0
+    },
+    "floorsAscended": {
+     "goal": 10,
+     "value": 5
+    }
+   },
+   "calories": {
+    "burnedResting": 1800,
+    "burnedActive": 400,
+    "burnedTotal": 2200
+   },
+   "heartRate": {
+    "minValue": 50,
+    "maxValue": 120,
+    "restingValue": 56
+   },
+   "intensityMinutes": {
+    "goal": 150,
+    "moderate": 20,
+    "vigorous": 10
+   },
+   "stress": {
+    "avgLevel": 25,
+    "maxLevel": 80,
+    "qualifier": "calm",
+    "restDurationInMillis": 36000000,
+    "lowStressDurationInMillis": 12000000,
+    "mediumStressDurationInMillis": 3000000,
+    "highStressDurationInMillis": 600000
+   },
+   "bodyBattery": {
+    "minValue": 30,
+    "maxValue": 85,
+    "chargedValue": 55,
+    "drainedValue": 50,
+    "latestValue": 40
+   },
+   "respiration": {
+    "avgValue": 15
+   },
+   "pulseOx": {
+    "avgValue": 96,
+    "minValue": 90
+   },
+   "hydration": {},
+   "jetLag": {}
+  }
+ ]
+}
