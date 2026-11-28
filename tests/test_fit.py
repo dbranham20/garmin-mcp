@@ -1,6 +1,9 @@
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 import fit
 
@@ -96,3 +99,38 @@ def test_gps_lock_altitude_spike_is_ignored() -> None:
 def test_lap_fallbacks_for_pace_and_hr() -> None:
     laps = fit.lap_table(fit.parse(SAMPLE.read_bytes()))["laps"]
     assert all("pace" in lap and "avg_hr" in lap for lap in laps), laps[0]
+
+
+@pytest.mark.parametrize(
+    ("blob", "reason"),
+    [
+        (b"PK not really a zip", "Could not open the downloaded ZIP file"),
+        (b"jane@example.com is not a FIT file", "Could not parse FIT file"),
+    ],
+)
+def test_bad_downloads_get_a_fixed_message(blob: bytes, reason: str) -> None:
+    with pytest.raises(fit.FitError) as caught:
+        fit.parse(blob)
+    assert str(caught.value) == reason
+
+
+def test_the_cache_is_only_changed_under_its_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tools run in threads: an unguarded check-then-move can raise KeyError after an eviction."""
+
+    class Guarded(OrderedDict[int, fit.Parsed]):
+        def __contains__(self, key: object) -> bool:
+            assert fit._cache_lock.locked()
+            return super().__contains__(key)
+
+        def __setitem__(self, key: int, value: fit.Parsed) -> None:
+            assert fit._cache_lock.locked()
+            super().__setitem__(key, value)
+
+    def fetch(path: str) -> bytes:
+        assert not fit._cache_lock.locked()  # a slow download must not hold the lock
+        return SAMPLE.read_bytes()
+
+    monkeypatch.setattr(fit, "_cache", Guarded())
+    for activity_id in [*range(fit._CACHE_MAX + 2), fit._CACHE_MAX + 1]:
+        fit.load(activity_id, fetch)
+    assert len(fit._cache) == fit._CACHE_MAX
