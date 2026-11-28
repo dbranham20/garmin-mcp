@@ -42,8 +42,11 @@ pacing), recent_overview, today
 Training load uses Garmin's per-activity load (EPOC-based), not TSS, so numbers are on Garmin's scale.
 
 ## Development
-    pip install -r requirements.txt pytest
-    python -m pytest -q tests
+    pip install -r requirements-dev.txt
+    ruff check . && ruff format --check . && mypy && python -m pytest
+
+Every pull request also runs Semgrep, a secret scan of the full history and a dependency audit. The
+standards any AI assistant working here must follow are in [`CLAUDE.md`](CLAUDE.md).
 
 Layout: `client.py` (auth + HTTP + cache), `fmt.py` (compact formatting), `fit.py` (FIT parsing), `analysis.py`
 (load/readiness/debrief), `data.py` (multi-endpoint fetch), `server.py` (MCP tools). The JSON in

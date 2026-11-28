@@ -6,6 +6,7 @@ import io
 import zipfile
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -36,15 +37,15 @@ def extract_fit(blob: bytes) -> bytes:
 
 @dataclass
 class Parsed:
-    records: list[dict]
-    laps: list[dict]
+    records: list[dict[str, Any]]
+    laps: list[dict[str, Any]]
     sport: str | None
 
 
 def parse(blob: bytes) -> Parsed:
     data = extract_fit(blob)
-    records: list[dict] = []
-    laps: list[dict] = []
+    records: list[dict[str, Any]] = []
+    laps: list[dict[str, Any]] = []
     sport: str | None = None
     try:
         with fitdecode.FitReader(io.BytesIO(data), check_crc=fitdecode.CrcCheck.WARN) as reader:
@@ -68,7 +69,7 @@ def _spm(cadence: float | None, fractional: float | None, sport: str | None) -> 
     """FIT run cadence is strides/min for one foot; convert to steps/min. Cycling cadence is rpm."""
     if cadence is None:
         return None
-    if sport and "run" in sport or sport in (None, "walking", "hiking"):
+    if (sport and "run" in sport) or sport in (None, "walking", "hiking"):
         return 2 * (cadence + (fractional or 0))
     return float(cadence)
 
@@ -138,7 +139,7 @@ class Track:
         lo, hi = bisect_left(self.d, d0), bisect_right(self.d, d1)
         idx = range(lo, max(hi, lo + 1) if lo < len(self.d) else lo)
 
-        def mean(arr: list) -> float | None:
+        def mean(arr: list[Any]) -> float | None:
             vals = [arr[i] for i in idx if arr[i] is not None]
             return sum(vals) / len(vals) if vals else None
 
@@ -170,7 +171,10 @@ class Track:
         }
 
 
-def _fmt_segment(seg: dict, unit_label: str, to_pace) -> dict[str, Any]:
+Pace = Callable[[float | None], str | None]
+
+
+def _fmt_segment(seg: dict[str, Any], unit_label: str, to_pace: Pace) -> dict[str, Any]:
     return fmt.strip_nulls(
         {
             "time": fmt.hms(seg["seconds"]),
@@ -178,7 +182,9 @@ def _fmt_segment(seg: dict, unit_label: str, to_pace) -> dict[str, Any]:
             "avg_hr": round(seg["hr"]) if seg["hr"] else None,
             "avg_power_w": round(seg["power"]) if seg["power"] else None,
             "cadence_spm": round(seg["cadence"]) if seg["cadence"] else None,
-            "climb": f"+{fmt.feet(seg['ascent_m'])} / -{fmt.feet(seg['descent_m'])} ft" if (seg["ascent_m"] or seg["descent_m"]) else None,
+            "climb": f"+{fmt.feet(seg['ascent_m'])} / -{fmt.feet(seg['descent_m'])} ft"
+            if (seg["ascent_m"] or seg["descent_m"])
+            else None,
         }
     )
 
@@ -209,7 +215,7 @@ def splits(parsed: Parsed, unit: str = "mile") -> dict[str, Any]:
     }
 
 
-def halves(track: Track, to_pace) -> dict[str, Any]:
+def halves(track: Track, to_pace: Pace) -> dict[str, Any]:
     mid = track.total_m / 2
     a, b = track.segment(0, mid), track.segment(mid, track.total_m)
     out: dict[str, Any] = {"first_half": _fmt_segment(a, "", to_pace), "second_half": _fmt_segment(b, "", to_pace)}
@@ -222,7 +228,7 @@ def halves(track: Track, to_pace) -> dict[str, Any]:
     return out
 
 
-def _lap_hr(parsed: Parsed, lap: dict) -> tuple[int | None, int | None]:
+def _lap_hr(parsed: Parsed, lap: dict[str, Any]) -> tuple[int | None, int | None]:
     start, end = lap.get("start_time"), lap.get("timestamp")
     if not isinstance(start, datetime) or not isinstance(end, datetime):
         return None, None
@@ -251,7 +257,9 @@ def lap_table(parsed: Parsed) -> dict[str, Any]:
                     "avg_hr": avg_hr,
                     "max_hr": max_hr,
                     "avg_power_w": lap.get("avg_power"),
-                    "cadence_spm": round(_spm(lap.get("avg_cadence"), lap.get("avg_fractional_cadence"), sport)) if lap.get("avg_cadence") else None,
+                    "cadence_spm": round(_spm(lap.get("avg_cadence"), lap.get("avg_fractional_cadence"), sport) or 0)
+                    if lap.get("avg_cadence")
+                    else None,
                     "ascent": f"{fmt.feet(lap['total_ascent'])} ft" if lap.get("total_ascent") else None,
                     "trigger": fmt.human(str(lap.get("lap_trigger"))) if lap.get("lap_trigger") else None,
                 }
@@ -261,11 +269,11 @@ def lap_table(parsed: Parsed) -> dict[str, Any]:
 
 
 # Small in-process LRU so laps + splits + debrief on one activity download the FIT once.
-_cache: "OrderedDict[int, Parsed]" = OrderedDict()
+_cache: OrderedDict[int, Parsed] = OrderedDict()
 _CACHE_MAX = 6
 
 
-def load(activity_id: int, fetch) -> Parsed:
+def load(activity_id: int, fetch: Callable[[str], bytes]) -> Parsed:
     if activity_id in _cache:
         _cache.move_to_end(activity_id)
         return _cache[activity_id]

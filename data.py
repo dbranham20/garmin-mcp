@@ -10,9 +10,9 @@ import client
 PAGE = 100
 
 
-def activities(start: date, end: date, activity_type: str | None = None, max_pages: int = 8) -> list[dict]:
+def activities(start: date, end: date, activity_type: str | None = None, max_pages: int = 8) -> list[dict[str, Any]]:
     """All activities in [start, end], newest first. Pages through the search endpoint."""
-    out: list[dict] = []
+    out: list[dict[str, Any]] = []
     for page in range(max_pages):
         params: dict[str, Any] = {
             "start": page * PAGE,
@@ -30,7 +30,9 @@ def activities(start: date, end: date, activity_type: str | None = None, max_pag
 
 
 def sleep_range(start: date, end: date) -> Any:
-    return client.get("/sleep-service/sleep/dailySleepSummariesByDate", {"startDate": start.isoformat(), "endDate": end.isoformat()})
+    return client.get(
+        "/sleep-service/sleep/dailySleepSummariesByDate", {"startDate": start.isoformat(), "endDate": end.isoformat()}
+    )
 
 
 def hrv_range(start: date, end: date) -> Any:
@@ -38,7 +40,9 @@ def hrv_range(start: date, end: date) -> Any:
 
 
 def daily_range(start: date, end: date) -> Any:
-    return client.get("/usersummary-service/v2/dailysummaries", {"startDate": start.isoformat(), "endDate": end.isoformat()})
+    return client.get(
+        "/usersummary-service/v2/dailysummaries", {"startDate": start.isoformat(), "endDate": end.isoformat()}
+    )
 
 
 def heart_rate(day: date) -> Any:

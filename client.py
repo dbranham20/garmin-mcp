@@ -13,8 +13,10 @@ from typing import Any
 import requests
 
 BASE_URL = os.environ.get("GARMIN_PERSONAL_API_BASE_URL", "https://personal.connectapi.garmin.com").rstrip("/")
-TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
-KEY_FILE = Path(os.environ.get("GARMIN_PERSONAL_API_KEY_FILE", "~/.config/garmin/connect-personal-api-key")).expanduser()
+TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"  # noqa: S105 - a URL path, not a secret
+KEY_FILE = Path(
+    os.environ.get("GARMIN_PERSONAL_API_KEY_FILE", "~/.config/garmin/connect-personal-api-key")
+).expanduser()
 TIMEOUT = 30
 REFRESH_WINDOW = 60 * 60  # renew the 24h token when under an hour is left
 CACHE_TTL = int(os.environ.get("GARMIN_CACHE_SECONDS", "300"))
@@ -29,7 +31,7 @@ _session = requests.Session()
 _lock = threading.Lock()
 _token: str | None = None
 _token_exp = 0.0
-_cache: dict[tuple, tuple[float, Any]] = {}
+_cache: dict[tuple[str, tuple[tuple[str, Any], ...]], tuple[float, Any]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -38,9 +40,7 @@ def _api_key() -> str:
     if not key and KEY_FILE.is_file():
         key = KEY_FILE.read_text().strip()
     if not key:
-        raise GarminError(
-            "No Garmin Personal API key found. Set GARMIN_PERSONAL_API_KEY or put it in " f"{KEY_FILE}."
-        )
+        raise GarminError(f"No Garmin Personal API key found. Set GARMIN_PERSONAL_API_KEY or put it in {KEY_FILE}.")
     return key
 
 
@@ -49,7 +49,7 @@ def _jwt_exp(token: str) -> float:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         return float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
-    except Exception:
+    except (IndexError, KeyError, TypeError, ValueError):
         return time.time() + 23 * 3600  # tokens last 24h; assume slightly less
 
 
