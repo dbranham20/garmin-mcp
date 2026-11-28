@@ -11,6 +11,7 @@ import hashlib
 import secrets
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ PENDING_SECONDS = 600
 MAX_CLIENTS = 100
 MAX_CLIENT_BYTES = 4096
 MAX_PENDING = 100
+MAX_PENDING_PER_CLIENT = 2  # room for a retry while the first tab is still open
 
 
 def redirect_allowed(uri: str) -> bool:
@@ -116,8 +118,7 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
         if not redirect_allowed(str(params.redirect_uri)):
             raise AuthorizeError("invalid_request", "Redirect address not allowed.")
         self._prune()
-        while len(self.pending) >= MAX_PENDING:
-            self.pending.pop(next(iter(self.pending)))
+        self._make_room(client.client_id)
         request_id = secrets.token_urlsafe(32)
         self.pending[request_id] = {
             "client_id": client.client_id,
@@ -126,6 +127,17 @@ class Provider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken,
             "expires": self.clock() + PENDING_SECONDS,
         }
         return f"https://{self.domain}/connect?request={request_id}"
+
+    def _make_room(self, client_id: str | None) -> None:
+        """Registration is open, so anyone can ask for sign-ins. Cap each client, and when the server is full
+        take from whichever client holds the most, so one flooding client can't push out the owner's request."""
+        mine = [k for k, v in self.pending.items() if v["client_id"] == client_id]
+        while len(mine) >= MAX_PENDING_PER_CLIENT:
+            del self.pending[mine.pop(0)]  # dicts keep insertion order, so this is the oldest
+        while len(self.pending) >= MAX_PENDING:
+            counts = Counter(v["client_id"] for v in self.pending.values())
+            busiest = max(counts, key=lambda c: counts[c])
+            del self.pending[next(k for k, v in self.pending.items() if v["client_id"] == busiest)]
 
     def _prune(self) -> None:
         now = self.clock()

@@ -15,6 +15,10 @@ updates:
     groups:
       dev-tools:
         patterns: ["mypy", "pip-audit", "pytest*", "ruff", "httpx2", "types-*", "semgrep"]
+    ignore:
+      # MCP 2.x removes what server.py is built on. Upgrade by hand, with the code changes.
+      - dependency-name: mcp
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: github-actions

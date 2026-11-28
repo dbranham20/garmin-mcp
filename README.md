@@ -1,4 +1,4 @@
-# garmin-personal-mcp
+# Garmin MCP
 
 Read-only MCP server for the official **Garmin Connect Personal API**. Runs locally (stdio) or as a
 remote server (streamable HTTP) so it works from Claude on web and mobile.
@@ -41,6 +41,9 @@ remove the old connector in Claude and add the new URL. The old URL stops workin
 - Access tokens last an hour and refresh tokens rotate. Only hashes of tokens are stored.
 - Only Claude's callback address and Claude Code's localhost callback can receive access.
 - Requests addressed to any other host name are rejected.
+- Request bodies over 64 KB are refused before they're read, except on `/mcp`, which has the MCP library's
+  own 4 MB limit.
+- Each client can hold at most two sign-ins in progress, so flooding from one client can't push yours out.
 - No access log is written, because request paths carry one-time codes.
 - Anyone with access to your Railway project can read your variables and the volume.
 - The server only reads from Garmin. The sign-in code comes unchanged from

@@ -40,6 +40,7 @@ import config
 import data
 import fit
 import fmt
+import limits
 import oauth
 import storage
 from client import GarminError
@@ -467,9 +468,12 @@ def create_app(cfg: config.Config | None = None) -> Starlette:
     if problems:
         # Without a domain and setup secret nobody can sign in, so the MCP endpoint is not served at all.
         log.warning("MCP endpoint disabled: %s", "; ".join(problems))
-        return Starlette(routes=[Route("/health", health)])
-    provider = oauth.Provider(cfg.domain, storage.data_dir(), cfg.setup_secret)
-    return build_mcp(cfg, provider).streamable_http_app()
+        app = Starlette(routes=[Route("/health", health)])
+    else:
+        provider = oauth.Provider(cfg.domain, storage.data_dir(), cfg.setup_secret)
+        app = build_mcp(cfg, provider).streamable_http_app()
+    app.add_middleware(limits.BodyLimit)
+    return app
 
 
 # The local server, for Claude Desktop and Claude Code over stdio. It has no sign-in: only programs on this
