@@ -234,3 +234,33 @@ def test_misconfigured_server_serves_only_health(changes: dict[str, str]) -> Non
         assert call(client, None).status_code == 404
         assert client.get("/connect", params={"request": "x"}).status_code == 404
         assert client.post("/register", json={"redirect_uris": [CALLBACK]}).status_code == 404
+
+
+# ---------------------------------------------------------------- strangers can't crowd out the owner
+
+
+def test_one_client_cannot_push_out_another_clients_request(browser: TestClient) -> None:
+    owner_request = authorize(browser, register(browser).json()["client_id"])
+    stranger = register(browser).json()["client_id"]
+    for _ in range(oauth.MAX_PENDING + 20):
+        authorize(browser, stranger)
+    assert browser.get("/connect", params={"request": owner_request}).status_code == 200
+
+
+def test_a_client_keeps_only_its_newest_requests(browser: TestClient) -> None:
+    client_id = register(browser).json()["client_id"]
+    first, second, third = (authorize(browser, client_id) for _ in range(3))
+    assert browser.get("/connect", params={"request": first}).status_code == 400
+    assert browser.get("/connect", params={"request": second}).status_code == 200
+    assert browser.get("/connect", params={"request": third}).status_code == 200
+
+
+def test_when_full_the_busiest_client_gives_way(browser: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(oauth, "MAX_PENDING", 3)
+    owner_request = authorize(browser, register(browser).json()["client_id"])
+    busy = register(browser).json()["client_id"]
+    busy_first, busy_second = authorize(browser, busy), authorize(browser, busy)
+    authorize(browser, register(browser).json()["client_id"])  # the server is full now
+    assert browser.get("/connect", params={"request": owner_request}).status_code == 200
+    assert browser.get("/connect", params={"request": busy_first}).status_code == 400
+    assert browser.get("/connect", params={"request": busy_second}).status_code == 200

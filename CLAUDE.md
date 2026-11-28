@@ -23,7 +23,8 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
 ## Never
 
 - Weaken, skip, delete or loosen a test in `tests/test_oauth.py`, `tests/test_tools.py`,
-  `tests/test_client.py` or `tests/test_config.py`, or lower the coverage threshold. If one fails, the code is wrong.
+  `tests/test_client.py`, `tests/test_config.py` or `tests/test_limits.py`, or lower the coverage threshold.
+  If one fails, the code is wrong.
 - Add `# noqa`, `# type: ignore`, `# nosemgrep` or `# gitleaks:allow` without a comment on the same line
   saying why it is safe. Never use them to hide a security finding.
 - Add a tool or code path that changes anything in Garmin Connect: GET only, nothing written back.
@@ -40,6 +41,7 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
   Document new variables in `.env.example` with an empty value.
 - Use `eval`, `exec`, `pickle`, `subprocess` with `shell=True`, `yaml.load` without `SafeLoader`, or
   `verify=False` on requests.
+- Remove `limits.BodyLimit` or raise its limit: every route but `/mcp` takes only a small form or JSON body.
 - Turn on access logs or INFO logging for uvicorn or the MCP library: request paths carry one-time codes.
 - Remove the "not medical advice" notes from readiness, load or other health interpretations.
 - Add a dependency without a reason. Prefer the standard library and what's already in `requirements.txt`.
@@ -64,7 +66,7 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
 - JSON goes through `client.get`, which removes location fields (`without_location`). Don't bypass it.
 - Cache reads (`GARMIN_CACHE_SECONDS`) so a model can't hammer Garmin's API.
 
-### Sign-in (`auth.py`, `oauth.py`, `storage.py`)
+### Sign-in (`auth.py`, `oauth.py`, `storage.py`, `limits.py`)
 - These come from mcp-template-base unchanged. Fix sign-in bugs there first, then copy the files here.
 - Every connection must enter `SETUP_SECRET`. Changing it ends every connection.
 - While `config.Config.sign_in_problems()` is non-empty, `create_app` serves only `/health`. Keep it that way.
@@ -88,8 +90,8 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
 
 ## Security-sensitive files
 
-`auth.py`, `oauth.py`, `storage.py`, `server.py`, `client.py`, `config.py`, `data.py`, `fit.py`,
-`tests/test_oauth.py`, `tests/test_tools.py`, `tests/test_client.py`, `tests/test_config.py`, `tests/conftest.py`, `pyproject.toml`, `requirements*.txt`, `railway.json`, `.github/` and this file.
+`auth.py`, `oauth.py`, `storage.py`, `limits.py`, `server.py`, `client.py`, `config.py`, `data.py`, `fit.py`,
+`tests/test_oauth.py`, `tests/test_tools.py`, `tests/test_client.py`, `tests/test_config.py`, `tests/test_limits.py`, `tests/conftest.py`, `pyproject.toml`, `requirements*.txt`, `railway.json`, `.github/` and this file.
 
 Change these only when the task requires it, keep the change minimal, and say in the pull request which
 of them changed and why. CI flags them on every pull request so the owner reviews them by hand.

@@ -1,6 +1,7 @@
 ^auth\.py$
 ^oauth\.py$
 ^storage\.py$
+^limits\.py$
 ^server\.py$
 ^client\.py$
 ^config\.py$
@@ -10,6 +11,7 @@
 ^tests/test_tools\.py$
 ^tests/test_client\.py$
 ^tests/test_config\.py$
+^tests/test_limits\.py$
 ^tests/conftest\.py$
 ^pyproject\.toml$
 ^requirements.*\.txt$
