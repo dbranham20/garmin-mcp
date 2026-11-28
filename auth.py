@@ -10,7 +10,7 @@ import hmac
 import secrets
 from html import escape
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -21,17 +21,29 @@ from config import Config
 FORM_COOKIE = "connect_form"
 FORM_SECONDS = 600
 MAX_FORM_BYTES = 4096
-HEADERS = {
-    "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
-    "X-Frame-Options": "DENY",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-    "frame-ancestors 'none'",
-}
 
 
-def page(title: str, message: str, status: int = 200, extra: str = "") -> HTMLResponse:
+def headers(return_to: str = "") -> dict[str, str]:
+    """Security headers. Chromium applies form-action to the redirect that follows a form post too, so the
+    page holding the form has to name the origin that Allow and Deny send the browser back to."""
+    form_targets = f"'self' {return_to}".strip()
+    return {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": f"default-src 'none'; style-src 'unsafe-inline'; form-action {form_targets}; "
+        "frame-ancestors 'none'",
+    }
+
+
+def _origin(url: SplitResult) -> str:
+    # Rebuilt from the parsed parts so nothing else in a client-supplied address can reach the header.
+    port = f":{url.port}" if url.port else ""
+    return f"{url.scheme}://{url.hostname}{port}"
+
+
+def page(title: str, message: str, status: int = 200, extra: str = "", return_to: str = "") -> HTMLResponse:
     """Every value interpolated here must already be escaped, except the trusted `extra` markup."""
     body = (
         '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
@@ -39,7 +51,7 @@ def page(title: str, message: str, status: int = 200, extra: str = "") -> HTMLRe
         '<body style="font-family:system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem">'
         f"<h1>{escape(title)}</h1><p>{escape(message)}</p>{extra}"
     )
-    return HTMLResponse(body, status_code=status, headers=HEADERS)
+    return HTMLResponse(body, status_code=status, headers=headers(return_to))
 
 
 def same(a: str, b: str) -> bool:
@@ -78,7 +90,8 @@ class SignIn:
             '<button type="submit" name="action" value="allow">Allow</button> '
             '<button type="submit" name="action" value="deny">Deny</button></form>'
         )
-        response = page(self.title, f"{waiting['client_name']} wants to read data from this server.", status, extra)
+        message = f"{waiting['client_name']} wants to read data from this server."
+        response = page(self.title, message, status, extra, return_to=_origin(target))
         response.set_cookie(
             FORM_COOKIE, form_token, max_age=FORM_SECONDS, path="/connect", secure=True, httponly=True, samesite="lax"
         )
@@ -110,6 +123,6 @@ class SignIn:
             return self._consent(request_id, waiting, 403, "That setup code doesn't match.")
         if not target:
             return page(self.title, "This request has expired. Start connecting again from Claude.", 400)
-        response = RedirectResponse(target, status_code=303, headers=HEADERS)
+        response = RedirectResponse(target, status_code=303, headers=headers())
         response.delete_cookie(FORM_COOKIE, path="/connect")
         return response
