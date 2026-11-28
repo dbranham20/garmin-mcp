@@ -1,8 +1,12 @@
+^auth\.py$
+^oauth\.py$
+^storage\.py$
 ^server\.py$
 ^client\.py$
 ^config\.py$
 ^data\.py$
 ^fit\.py$
+^tests/test_oauth\.py$
 ^tests/test_tools\.py$
 ^tests/test_client\.py$
 ^tests/test_config\.py$

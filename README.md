@@ -13,35 +13,53 @@ Needs Python 3.12 or newer.
     export GARMIN_PERSONAL_API_KEY=...
     claude mcp add garmin -- python /path/to/server.py
 
-## 3. Deploy to Railway (for mobile)
+## 3. Deploy to Railway (for web and mobile)
 1. Push this repo to GitHub, then Railway -> New Project -> Deploy from GitHub repo.
-2. Variables:
+2. Add a **volume** with mount path `/data`. Connections are stored there; the server won't start on Railway
+   without one.
+3. Settings -> Networking -> Generate Domain.
+4. Variables:
    - `GARMIN_PERSONAL_API_KEY` = your Garmin key
-   - `MCP_SECRET` = output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+   - `SETUP_SECRET` = output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`
    - `USER_TZ` (optional) = IANA timezone, default `America/New_York`
-3. Settings -> Networking -> Generate Domain, then redeploy so the server picks the domain up.
-4. In Claude: Settings -> Connectors -> Add custom connector, URL:
-   `https://<your-domain>/<MCP_SECRET>/mcp`
+5. Redeploy, then check that `https://<your-domain>/health` returns `ok`.
 
-The secret path is the only access control. Treat the full URL like a password; to rotate it, change
-`MCP_SECRET` and update the connector. The app does not write access logs, but Railway's HTTP logs record
-request paths, so anyone with access to your Railway project can see the secret.
+## 4. Connect from Claude
+1. Settings -> Connectors -> Add custom connector, URL `https://<your-domain>/mcp`.
+2. Click **Connect** and enter your `SETUP_SECRET` on the page that opens.
 
-The server only answers requests addressed to its own domain (`RAILWAY_PUBLIC_DOMAIN`, which Railway sets).
-If you connect through a custom domain, set `MCP_DOMAIN` to it. With neither set, only `/health` answers.
+To disconnect everything, change `SETUP_SECRET` in Railway. Every existing connection ends on the next deploy.
 
-### All variables
+Until `SETUP_SECRET` and a domain are set, the server serves only `/health`. It only answers requests addressed
+to its own domain (`RAILWAY_PUBLIC_DOMAIN`, which Railway sets); for a custom domain, set `MCP_DOMAIN`.
+
+**Upgrading from the secret-URL version:** add the volume and `SETUP_SECRET`, delete `MCP_SECRET`, then
+remove the old connector in Claude and add the new URL. The old URL stops working.
+
+## Security
+- Claude connects with OAuth. Every connection needs your `SETUP_SECRET`, so finding the URL isn't enough.
+- Access tokens last an hour and refresh tokens rotate. Only hashes of tokens are stored.
+- Only Claude's callback address and Claude Code's localhost callback can receive access.
+- Requests addressed to any other host name are rejected.
+- No access log is written, because request paths carry one-time codes.
+- Anyone with access to your Railway project can read your variables and the volume.
+- The server only reads from Garmin. The sign-in code comes unchanged from
+  [mcp-template-base](https://github.com/dbranham20/mcp-template-base).
+
+## All variables
 
 | Variable | Value |
 |---|---|
 | `GARMIN_PERSONAL_API_KEY` | your Garmin key |
-| `MCP_SECRET` | 32+ random characters; required in HTTP mode |
+| `SETUP_SECRET` | 32+ random characters; entered on every connection |
+| `MCP_NAME` | optional, shown on the connect page |
 | `MCP_TRANSPORT` | `http` to serve over HTTP (set by `railway.json`); default stdio |
 | `MCP_DOMAIN` | only for a custom domain, or when not on Railway |
 | `USER_TZ` | optional IANA time zone, default `America/New_York` |
 | `GARMIN_CACHE_SECONDS` | optional, default 300; 0 turns caching off |
 | `GARMIN_PERSONAL_API_BASE_URL` | optional; must start with `https://` |
 | `GARMIN_PERSONAL_API_KEY_FILE` | optional file to read the key from, for local use |
+| `DATA_DIR` | optional; where connections are stored. Railway's volume is used otherwise |
 
 ## Tools
 Every data tool returns compact, readable JSON (hours/minutes, min/mile, nulls removed). Pass `raw=true` for
@@ -63,10 +81,13 @@ Training load uses Garmin's per-activity load (EPOC-based), not TSS, so numbers 
     pip install -r requirements-dev.txt
     ruff check . && ruff format --check . && mypy && python -m pytest
 
+Run the remote server locally with `DATA_DIR=.data MCP_DOMAIN=localhost:8000 SETUP_SECRET=... MCP_TRANSPORT=http
+python server.py`. Claude can only connect over HTTPS, so use Railway (or a tunnel) for end-to-end testing.
+
 Every pull request also runs Semgrep, a secret scan of the full history and a dependency audit. The
 standards any AI assistant working here must follow are in [`CLAUDE.md`](CLAUDE.md).
 
-Layout: `config.py` (settings), `client.py` (auth + HTTP + cache), `fmt.py` (compact formatting), `fit.py` (FIT parsing), `analysis.py`
+Layout: `auth.py` + `oauth.py` + `storage.py` (sign-in, from mcp-template-base), `config.py` (settings), `client.py` (auth + HTTP + cache), `fmt.py` (compact formatting), `fit.py` (FIT parsing), `analysis.py`
 (load/readiness/debrief), `data.py` (multi-endpoint fetch), `server.py` (MCP tools). The JSON in
 `tests/fixtures` is made-up sample data; `sample-run.fit` comes from the MIT-licensed fitdecode test corpus
 (see `THIRD_PARTY_NOTICES.md`).

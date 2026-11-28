@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,6 +17,9 @@ DEFAULT_BASE_URL = "https://personal.connectapi.garmin.com"
 DEFAULT_CACHE_SECONDS = 300
 DEFAULT_TZ = "America/New_York"
 DEFAULT_PORT = 8000
+DEFAULT_NAME = "garmin-personal"
+# 32+ URL-safe characters is ~190 bits of entropy: not guessable, so no attempt limit is needed.
+SECRET_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,}")
 
 log = logging.getLogger("garmin-mcp")
 
@@ -62,3 +66,25 @@ def public_domain() -> str:
     value = env("MCP_DOMAIN", env("RAILWAY_PUBLIC_DOMAIN")).lower()
     # Accept a pasted URL: only the host (and port) matter.
     return (urlsplit(value).netloc if "://" in value else value).rstrip("/")
+
+
+@dataclass(frozen=True)
+class Config:
+    """What the HTTP server needs for Claude to sign in. Garmin's own settings are read by client.py."""
+
+    name: str
+    domain: str
+    setup_secret: str
+
+    def sign_in_problems(self) -> list[str]:
+        """Why Claude can't connect yet. While this is non-empty, the MCP endpoint is not served at all."""
+        problems = []
+        if not self.domain:
+            problems.append("MCP_DOMAIN or RAILWAY_PUBLIC_DOMAIN is not set")
+        if not SECRET_PATTERN.fullmatch(self.setup_secret):
+            problems.append("SETUP_SECRET must be at least 32 characters of A-Z a-z 0-9 _ -")
+        return problems
+
+
+def load() -> Config:
+    return Config(name=env("MCP_NAME", DEFAULT_NAME), domain=public_domain(), setup_secret=env("SETUP_SECRET"))

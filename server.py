@@ -6,62 +6,46 @@ Auth: a Personal API key (https://connect.garmin.com/app/settings/personalApiTok
 Every data tool returns compact, readable JSON by default; pass raw=true for Garmin's full response (location
 fields are always removed). Tools are written as plain functions and registered with @read_tool, which runs
 them in a worker thread so a slow Garmin call can't stall other requests.
+
+Remote (HTTP) use needs a sign-in: Claude connects with OAuth and the owner enters SETUP_SECRET on every
+connection (auth.py, oauth.py). Local (stdio) use has no sign-in.
 """
 
 from __future__ import annotations
 
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from functools import partial, wraps
 from typing import Any
 
+import uvicorn
 from anyio import to_thread
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from pydantic import AnyHttpUrl
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Route
 
 import analysis
+import auth
 import client
 import config
 import data
 import fit
 import fmt
+import oauth
+import storage
 from client import GarminError
 
+log = config.log
 HTTP_MODE = config.env("MCP_TRANSPORT", "stdio").lower() in ("http", "streamable-http")
-SECRET = config.env("MCP_SECRET")
-if HTTP_MODE:
-    # The secret path segment is the only thing protecting your health data, so insist on a strong one.
-    if len(SECRET) < 32 or not re.fullmatch(r"[A-Za-z0-9_-]+", SECRET):
-        raise SystemExit(
-            "MCP_SECRET must be at least 32 characters of A-Z a-z 0-9 _ - when MCP_TRANSPORT=http. "
-            'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
-        )
-    DOMAIN = config.public_domain()
-    if not DOMAIN:
-        config.log.warning(
-            "Neither RAILWAY_PUBLIC_DOMAIN nor MCP_DOMAIN is set: only /health will answer. "
-            "Generate a domain for the service, then redeploy."
-        )
-    mcp = FastMCP(
-        "garmin-personal",
-        host="0.0.0.0",  # noqa: S104 - Railway routes traffic to the container; MCP_SECRET protects the path
-        port=config.port(),
-        streamable_http_path=f"/{SECRET}/mcp",
-        stateless_http=True,
-        # WARNING keeps uvicorn from access-logging request paths, which contain the secret.
-        log_level="WARNING",
-        # Reject requests addressed to any other host name (DNS rebinding). No domain means no host is allowed.
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=[DOMAIN] if DOMAIN else [],
-            allowed_origins=[f"https://{DOMAIN}"] if DOMAIN else [],
-        ),
-    )
-else:
-    mcp = FastMCP("garmin-personal")
 
 Result = dict[str, Any]
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
@@ -69,15 +53,28 @@ MAX_RANGE_DAYS = 366
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+_TOOLS: list[Callable[..., Awaitable[Result]]] = []
+
+
 def read_tool[**P](fn: Callable[P, Result]) -> Callable[P, Result]:
-    """Register `fn` as a read-only tool that runs in a worker thread. Returns `fn` unchanged."""
+    """Mark `fn` as a read-only tool that runs in a worker thread. Returns `fn` unchanged.
+
+    Tools are collected here and added to each server by `_add_tools`, so the local (stdio) and remote (HTTP)
+    servers always offer exactly the same tools.
+    """
 
     @wraps(fn)  # the model sees fn's name, docstring and arguments
     async def run(*args: P.args, **kwargs: P.kwargs) -> Result:
         return await to_thread.run_sync(partial(fn, *args, **kwargs))
 
-    mcp.tool(annotations=READ_ONLY)(run)
+    _TOOLS.append(run)
     return fn
+
+
+def _add_tools(server: FastMCP) -> FastMCP:
+    for tool in _TOOLS:
+        server.tool(annotations=READ_ONLY)(tool)
+    return server
 
 
 # ------------------------------------------------------------------ helpers
@@ -421,15 +418,75 @@ def recent_overview(days: int = 7) -> Result:
     return out
 
 
-if HTTP_MODE:
-    from starlette.requests import Request
-    from starlette.responses import PlainTextResponse
+# ------------------------------------------------------------------ servers
 
-    async def health(_: Request) -> PlainTextResponse:  # for Railway's health check; reveals nothing
-        return PlainTextResponse("ok")
 
-    mcp.custom_route("/health", methods=["GET"])(health)
+async def health(_: Request) -> Response:
+    """For Railway's health check. Reveals nothing."""
+    return PlainTextResponse("ok")
+
+
+def build_mcp(cfg: config.Config, provider: oauth.Provider) -> FastMCP:
+    """The remote server: every MCP request needs a token, issued only after the owner enters SETUP_SECRET."""
+    remote = FastMCP(
+        cfg.name,
+        host="0.0.0.0",  # noqa: S104 - Railway routes traffic to the container; auth protects the endpoint
+        port=config.port(),
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        log_level="WARNING",  # INFO logging can include request details
+        auth_server_provider=provider,
+        auth=AuthSettings(
+            issuer_url=AnyHttpUrl(f"https://{cfg.domain}"),
+            resource_server_url=AnyHttpUrl(f"https://{cfg.domain}/mcp"),
+            required_scopes=[oauth.SCOPE],
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True, valid_scopes=[oauth.SCOPE], default_scopes=[oauth.SCOPE]
+            ),
+            # This server only accepts tokens it issued itself, for itself.
+            validate_token_resource=False,
+        ),
+        # Reject requests addressed to any other host name (DNS rebinding).
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[cfg.domain],
+            allowed_origins=[f"https://{cfg.domain}"],
+        ),
+    )
+    sign_in = auth.SignIn(cfg, provider)
+    remote.custom_route("/health", methods=["GET"])(health)
+    remote.custom_route("/connect", methods=["GET", "POST"])(sign_in.connect)
+    return _add_tools(remote)
+
+
+def create_app(cfg: config.Config | None = None) -> Starlette:
+    cfg = cfg or config.load()
+    if config.env("MCP_SECRET"):
+        log.warning("MCP_SECRET is no longer used and can be deleted. Claude now signs in with SETUP_SECRET.")
+    problems = cfg.sign_in_problems()
+    if problems:
+        # Without a domain and setup secret nobody can sign in, so the MCP endpoint is not served at all.
+        log.warning("MCP endpoint disabled: %s", "; ".join(problems))
+        return Starlette(routes=[Route("/health", health)])
+    provider = oauth.Provider(cfg.domain, storage.data_dir(), cfg.setup_secret)
+    return build_mcp(cfg, provider).streamable_http_app()
+
+
+# The local server, for Claude Desktop and Claude Code over stdio. It has no sign-in: only programs on this
+# computer can reach it.
+mcp = _add_tools(FastMCP(config.DEFAULT_NAME))
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http" if HTTP_MODE else "stdio")
+    if HTTP_MODE:
+        logging.basicConfig(level=logging.WARNING)
+        # No access log: request paths and queries carry one-time codes.
+        uvicorn.run(
+            create_app(),
+            host="0.0.0.0",  # noqa: S104 - see build_mcp
+            port=config.port(),
+            log_level="warning",
+            access_log=False,
+        )
+    else:
+        mcp.run(transport="stdio")

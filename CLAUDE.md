@@ -22,23 +22,25 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
 
 ## Never
 
-- Weaken, skip, delete or loosen a test in `tests/test_tools.py`, `tests/test_client.py` or
-  `tests/test_config.py`, or lower the coverage threshold. If one fails, the code is wrong.
+- Weaken, skip, delete or loosen a test in `tests/test_oauth.py`, `tests/test_tools.py`,
+  `tests/test_client.py` or `tests/test_config.py`, or lower the coverage threshold. If one fails, the code is wrong.
 - Add `# noqa`, `# type: ignore`, `# nosemgrep` or `# gitleaks:allow` without a comment on the same line
   saying why it is safe. Never use them to hide a security finding.
 - Add a tool or code path that changes anything in Garmin Connect: GET only, nothing written back.
-- Weaken access control. Today the MCP endpoint lives at `/<MCP_SECRET>/mcp` and the server refuses to
-  start in HTTP mode without a secret of 32+ URL-safe characters. Never serve tools anywhere else, never
-  lower that check, and never add a route other than `/health` outside the secret path.
-- Put the API key, bearer tokens, `MCP_SECRET`, full URLs with query strings, or raw response bodies in
-  log lines, error messages, tool results or exceptions.
+- Remove or bypass the setup-code check in `auth.py`, lower the 32-character `SETUP_SECRET` rule, or make
+  any route other than `/health`, `/connect` and the OAuth endpoints reachable without a token.
+- Allow new OAuth redirect addresses in `oauth.redirect_allowed`.
+- Store tokens or secrets in plain text. OAuth tokens are stored only as SHA-256 hashes.
+- Give the local (stdio) server a network listener. It has no sign-in because only this computer reaches it.
+- Put the API key, Garmin or OAuth tokens, `SETUP_SECRET`, full URLs with query strings, or raw response
+  bodies in log lines, error messages, tool results or exceptions.
 - Return GPS positions or tracks from FIT files, or add a tool whose purpose is location. Start and end
   coordinates can reveal where someone lives.
-- Commit secrets, `.env` files or a real person's Garmin data. Fixtures are made up; keep them that way.
+- Commit secrets, `.env` files, anything under `.data/`, or a real person's Garmin data. Fixtures are made up; keep them that way.
   Document new variables in `.env.example` with an empty value.
 - Use `eval`, `exec`, `pickle`, `subprocess` with `shell=True`, `yaml.load` without `SafeLoader`, or
   `verify=False` on requests.
-- Turn on access logs or INFO logging for uvicorn or the MCP library: request paths contain the secret.
+- Turn on access logs or INFO logging for uvicorn or the MCP library: request paths carry one-time codes.
 - Remove the "not medical advice" notes from readiness, load or other health interpretations.
 - Add a dependency without a reason. Prefer the standard library and what's already in `requirements.txt`.
 
@@ -62,6 +64,12 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
 - JSON goes through `client.get`, which removes location fields (`without_location`). Don't bypass it.
 - Cache reads (`GARMIN_CACHE_SECONDS`) so a model can't hammer Garmin's API.
 
+### Sign-in (`auth.py`, `oauth.py`, `storage.py`)
+- These come from mcp-template-base unchanged. Fix sign-in bugs there first, then copy the files here.
+- Every connection must enter `SETUP_SECRET`. Changing it ends every connection.
+- While `config.Config.sign_in_problems()` is non-empty, `create_app` serves only `/health`. Keep it that way.
+- If Garmin ever needs its own sign-in, add it after the setup-code check, never instead of it.
+
 ### Settings
 - Read every setting through `config.py` and document it in `.env.example` and the README. A mistyped
   optional setting falls back to its default with a warning; it never opens anything up.
@@ -80,8 +88,8 @@ CI also runs Semgrep and gitleaks. A change is done only when CI is green.
 
 ## Security-sensitive files
 
-`server.py`, `client.py`, `config.py`, `data.py`, `fit.py`, `tests/test_tools.py`, `tests/test_client.py`,
-`tests/test_config.py`, `tests/conftest.py`, `pyproject.toml`, `requirements*.txt`, `railway.json`, `.github/` and this file.
+`auth.py`, `oauth.py`, `storage.py`, `server.py`, `client.py`, `config.py`, `data.py`, `fit.py`,
+`tests/test_oauth.py`, `tests/test_tools.py`, `tests/test_client.py`, `tests/test_config.py`, `tests/conftest.py`, `pyproject.toml`, `requirements*.txt`, `railway.json`, `.github/` and this file.
 
 Change these only when the task requires it, keep the change minimal, and say in the pull request which
 of them changed and why. CI flags them on every pull request so the owner reviews them by hand.
