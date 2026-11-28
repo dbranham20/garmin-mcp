@@ -1,4 +1,8 @@
-mcp[cli]>=1.2,<2
+anyio>=4
+mcp[cli]>=1.10,<2
+pydantic>=2
+starlette>=0.37
+uvicorn>=0.29
 requests>=2.31
 fitdecode>=0.10
 tzdata>=2024.1

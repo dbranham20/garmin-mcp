@@ -1,17 +1,18 @@
-"""Rules every tool must follow, and how the server starts in HTTP mode."""
+"""Rules every tool must follow, and how the remote (HTTP) server serves them."""
 
 import asyncio
-import importlib
 import json
 import time
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
 
 import client
+import oauth
 import server
+import storage
+from conftest import BASE, DOMAIN, SETUP, FakeGarmin, make_config, tokens
 
 READ_PREFIXES = ("get_", "search_", "morning_", "race_", "recent_", "today")
 
@@ -77,44 +78,36 @@ def test_tool_names_only_describe_reads() -> None:
         assert tool.name.startswith(READ_PREFIXES), f"{tool.name} doesn't look like a read"
 
 
-@pytest.fixture
-def http_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    """Reload the server module in HTTP mode, and put it back afterwards."""
-
-    def load(secret: str, domain: str = "testserver") -> Any:
-        monkeypatch.delenv("MCP_DOMAIN", raising=False)
-        monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", domain)  # TestClient's host name
-        monkeypatch.setenv("MCP_TRANSPORT", "http")
-        monkeypatch.setenv("MCP_SECRET", secret)
-        return importlib.reload(server)
-
-    yield load
-    monkeypatch.delenv("MCP_TRANSPORT")
-    monkeypatch.delenv("MCP_SECRET")
-    monkeypatch.delenv("RAILWAY_PUBLIC_DOMAIN", raising=False)
-    importlib.reload(server)
+def test_local_and_remote_servers_offer_the_same_tools() -> None:
+    remote = server.build_mcp(make_config(), oauth.Provider(DOMAIN, storage.data_dir(), SETUP))
+    remote_tools = remote._tool_manager.list_tools()
+    assert [t.name for t in remote_tools] == [t.name for t in registered_tools()]
+    assert all(t.is_async and t.annotations == server.READ_ONLY for t in remote_tools)
 
 
-@pytest.mark.parametrize("secret", ["", "short", "x" * 31, "y" * 31 + "!"])
-def test_http_mode_refuses_a_weak_secret(http_server: Any, secret: str) -> None:
-    with pytest.raises(SystemExit, match="MCP_SECRET must be"):
-        http_server(secret)
+def remote_call(browser: TestClient, token: str | None, method: str, params: Any = None, **headers: str) -> Any:
+    sent = {"Accept": "application/json, text/event-stream", **headers}
+    if token:
+        sent["Authorization"] = f"Bearer {token}"
+    return browser.post("/mcp", headers=sent, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 
 
-def test_http_mode_serves_tools_only_under_the_secret_path(http_server: Any) -> None:
-    secret = "s" * 40
-    app = http_server(secret).mcp.streamable_http_app()
-    headers = {"Accept": "application/json, text/event-stream"}
-    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-    with TestClient(app) as browser:
-        assert browser.get("/health").text == "ok"
-        assert browser.post("/mcp", headers=headers, json=body).status_code == 404
-        assert browser.post(f"/{'t' * 40}/mcp", headers=headers, json=body).status_code == 404
-        assert browser.post(f"/{secret}/mcp", headers=headers, json=body).status_code == 200
+def result(reply: Any) -> dict[str, Any]:
+    assert reply.status_code == 200, reply.text
+    body = reply.json() if reply.headers["content-type"].startswith("application/json") else None
+    out: dict[str, Any] = (body or json.loads(reply.text.split("data: ", 1)[1]))["result"]
+    return out
 
 
-LIST_TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-ACCEPT = {"Accept": "application/json, text/event-stream"}
+def test_tools_need_a_token_and_work_with_one(browser: TestClient, fake: FakeGarmin) -> None:
+    assert remote_call(browser, None, "tools/list", {}).status_code == 401
+    assert remote_call(browser, "made-up-token", "tools/list", {}).status_code == 401
+    assert not fake.calls  # nothing reached Garmin
+    token = tokens(browser)["access_token"]
+    listed = result(remote_call(browser, token, "tools/list", {}))["tools"]
+    assert len(listed) == len(registered_tools())
+    out = result(remote_call(browser, token, "tools/call", {"name": "get_sleep", "arguments": {"day": "2025-04-13"}}))
+    assert out["structuredContent"]["score"] == 82 and fake.calls
 
 
 @pytest.mark.parametrize(
@@ -122,24 +115,18 @@ ACCEPT = {"Accept": "application/json, text/event-stream"}
     [
         ({"Host": "evil.example.com"}, 421),
         ({"Origin": "https://evil.example.com"}, 403),
-        ({"Origin": "https://testserver"}, 200),
+        ({"Origin": BASE}, 200),
     ],
 )
-def test_http_mode_only_answers_to_its_own_domain(http_server: Any, extra: dict[str, str], status: int) -> None:
-    secret = "s" * 40
-    app = http_server(secret).mcp.streamable_http_app()
-    with TestClient(app) as browser:
-        reply = browser.post(f"/{secret}/mcp", headers={**ACCEPT, **extra}, json=LIST_TOOLS)
-        assert reply.status_code == status
+def test_remote_server_only_answers_to_its_own_domain(browser: TestClient, extra: dict[str, str], status: int) -> None:
+    token = tokens(browser)["access_token"]
+    assert remote_call(browser, token, "tools/list", {}, **extra).status_code == status
 
 
-def test_without_a_domain_only_health_answers(http_server: Any, caplog: pytest.LogCaptureFixture) -> None:
-    secret = "s" * 40
-    app = http_server(secret, domain="").mcp.streamable_http_app()
-    with TestClient(app) as browser:
-        assert browser.get("/health").text == "ok"
-        assert browser.post(f"/{secret}/mcp", headers=ACCEPT, json=LIST_TOOLS).status_code == 421
-    assert "only /health" in caplog.text and secret not in caplog.text
+def test_without_a_domain_only_health_answers() -> None:
+    with TestClient(server.create_app(make_config(domain="")), base_url=BASE) as remote:
+        assert remote.get("/health").text == "ok"
+        assert remote_call(remote, None, "tools/list", {}).status_code == 404
 
 
 def test_garmin_failures_reach_the_model_without_details(monkeypatch: pytest.MonkeyPatch) -> None:
