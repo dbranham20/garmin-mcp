@@ -1,0 +1,25 @@
+# Weekly update PRs for Python packages and GitHub Actions. CI runs on each one before you merge it.
+# The cooldown skips versions less than 7 days old, so a hijacked release is usually pulled before it
+# reaches you. Security fixes for known vulnerabilities are not delayed by it.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    # Runtime packages use ranges: only propose a change when a new release falls outside the range.
+    # Exact pins (requirements-dev.txt, requirements-scan.txt) are still updated.
+    versioning-strategy: increase-if-necessary
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      dev-tools:
+        patterns: ["mypy", "pip-audit", "pytest*", "ruff", "httpx2", "types-*", "semgrep"]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

@@ -7,8 +7,8 @@ Every tool in server.py exposes ``raw=True`` to bypass these helpers.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from datetime import UTC, date, datetime
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 USER_TZ = ZoneInfo(os.environ.get("USER_TZ", "America/New_York"))
@@ -27,12 +27,12 @@ def today_local() -> date:
 
 def gmt_ms_to_local(ms: float) -> datetime:
     """Epoch milliseconds (true UTC) -> aware datetime in the user's timezone."""
-    return datetime.fromtimestamp(ms / 1000, timezone.utc).astimezone(USER_TZ)
+    return datetime.fromtimestamp(ms / 1000, UTC).astimezone(USER_TZ)
 
 
 def shifted_ms_to_wall(ms: float) -> datetime:
     """Garmin's '...TimestampLocal' epoch values are already shifted by the UTC offset."""
-    return datetime.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None)
+    return datetime.fromtimestamp(ms / 1000, UTC).replace(tzinfo=None)
 
 
 def clock(dt: datetime) -> str:
@@ -112,18 +112,23 @@ def human(token: str | None) -> str | None:
 # ------------------------------------------------------------------ generic
 
 
-def strip_nulls(obj: Any) -> Any:
+def strip_nulls[T](obj: T) -> T:
+    """Drop None, {} and [] recursively, and print whole floats as ints. Returns the same kind of value."""
+    return cast(T, _strip(obj))
+
+
+def _strip(obj: Any) -> Any:
     if isinstance(obj, dict):
-        out = {k: strip_nulls(v) for k, v in obj.items()}
+        out = {k: _strip(v) for k, v in obj.items()}
         return {k: v for k, v in out.items() if v is not None and v != {} and v != []}
     if isinstance(obj, list):
-        return [strip_nulls(v) for v in obj]
+        return [_strip(v) for v in obj]
     if isinstance(obj, float):
         return int(obj) if obj.is_integer() else round(obj, 3)
     return obj
 
 
-def _numbers(seq: list) -> list[float]:
+def _numbers(seq: list[Any]) -> list[float]:
     nums: list[float] = []
     for item in seq:
         v = item[-1] if isinstance(item, list) and item else item
@@ -139,7 +144,10 @@ def shrink(obj: Any, max_list: int = 24) -> Any:
     if isinstance(obj, list):
         if len(obj) > max_list:
             nums = _numbers(obj)
-            summary: dict[str, Any] = {"count": len(obj), "note": "long series summarised; pass raw=true for all points"}
+            summary: dict[str, Any] = {
+                "count": len(obj),
+                "note": "long series summarised; pass raw=true for all points",
+            }
             if nums:
                 summary.update(min=min(nums), max=max(nums), avg=round(sum(nums) / len(nums), 1))
             return summary
@@ -150,13 +158,13 @@ def shrink(obj: Any, max_list: int = 24) -> Any:
 # ------------------------------------------------------------------ sleep / hrv
 
 
-def compact_sleep(d: dict | None) -> dict | None:
+def compact_sleep(d: dict[str, Any] | None) -> dict[str, Any] | None:
     """One night of sleep. Returns None for nights with no recorded sleep."""
     if not d or not d.get("calendarDate") or not d.get("sleepTimeSeconds"):
         return None
     scores = d.get("sleepScores") or {}
     total = d["sleepTimeSeconds"]
-    stages = {}
+    stages: dict[str, str | None] = {}
     for label, key in (("deep", "deepSleepSeconds"), ("light", "lightSleepSeconds"), ("rem", "remSleepSeconds")):
         secs = d.get(key)
         if secs is not None:
@@ -178,7 +186,9 @@ def compact_sleep(d: dict | None) -> dict | None:
         "score": (scores.get("overall") or {}).get("value"),
         "score_label": ((scores.get("overall") or {}).get("qualifierKey") or "").lower() or None,
         "total": hm(total),
-        "bedtime": clock(shifted_ms_to_wall(d["sleepStartTimestampLocal"])) if d.get("sleepStartTimestampLocal") else None,
+        "bedtime": clock(shifted_ms_to_wall(d["sleepStartTimestampLocal"]))
+        if d.get("sleepStartTimestampLocal")
+        else None,
         "wake": clock(shifted_ms_to_wall(d["sleepEndTimestampLocal"])) if d.get("sleepEndTimestampLocal") else None,
         "stages": stages,
         "ratings": ratings,
@@ -191,18 +201,20 @@ def compact_sleep(d: dict | None) -> dict | None:
         "nap": hm(d["napTimeSeconds"]) if d.get("napTimeSeconds") else None,
         "feedback": human(d.get("sleepScoreFeedback")),
         "insight": human(d.get("sleepScoreInsight")),
-        "sleep_need_tonight": hm((d.get("nextSleepNeed") or {}).get("actual", 0) * 60) if (d.get("nextSleepNeed") or {}).get("actual") else None,
+        "sleep_need_tonight": hm((d.get("nextSleepNeed") or {}).get("actual", 0) * 60)
+        if (d.get("nextSleepNeed") or {}).get("actual")
+        else None,
     }
     return strip_nulls(out)
 
 
-def compact_sleep_range(data: Any) -> dict:
+def compact_sleep_range(data: Any) -> dict[str, Any]:
     items = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
     nights = [n for n in (compact_sleep(i) for i in items) if n]
     return {"nights": nights}
 
 
-def compact_hrv_summaries(data: dict | None) -> dict:
+def compact_hrv_summaries(data: dict[str, Any] | None) -> dict[str, Any]:
     days = []
     for e in (data or {}).get("hrvSummaries") or []:
         bl = e.get("baseline") or {}
@@ -213,7 +225,9 @@ def compact_hrv_summaries(data: dict | None) -> dict:
                     "last_night_avg_ms": e.get("lastNightAvg"),
                     "weekly_avg_ms": e.get("weeklyAvg"),
                     "status": human(e.get("status")),
-                    "balanced_range_ms": f"{bl['balancedLow']}–{bl['balancedUpper']}" if bl.get("balancedLow") is not None else None,
+                    "balanced_range_ms": f"{bl['balancedLow']}–{bl['balancedUpper']}"
+                    if bl.get("balancedLow") is not None
+                    else None,
                     "low_threshold_ms": bl.get("lowUpper"),
                     "last_night_5min_high_ms": e.get("lastNight5MinHigh"),
                 }
@@ -229,7 +243,7 @@ def _mins(ms: float | None) -> int | None:
     return None if ms is None else round(ms / 60000)
 
 
-def compact_daily(entry: dict) -> dict:
+def compact_daily(entry: dict[str, Any]) -> dict[str, Any]:
     mv = entry.get("movement") or {}
     steps = mv.get("steps") or {}
     floors = mv.get("floorsAscended") or {}
@@ -246,9 +260,17 @@ def compact_daily(entry: dict) -> dict:
         "step_goal": steps.get("goal"),
         "distance": dist_str(steps.get("distanceInMeters")),
         "floors_climbed": floors.get("value"),
-        "calories": {"resting": cal.get("burnedResting"), "active": cal.get("burnedActive"), "total": cal.get("burnedTotal")},
+        "calories": {
+            "resting": cal.get("burnedResting"),
+            "active": cal.get("burnedActive"),
+            "total": cal.get("burnedTotal"),
+        },
         "heart_rate": {"resting": hr.get("restingValue"), "min": hr.get("minValue"), "max": hr.get("maxValue")},
-        "intensity_minutes": {"moderate": im.get("moderate"), "vigorous": im.get("vigorous"), "weekly_goal": im.get("goal")},
+        "intensity_minutes": {
+            "moderate": im.get("moderate"),
+            "vigorous": im.get("vigorous"),
+            "weekly_goal": im.get("goal"),
+        },
         "stress": {
             "avg": st.get("avgLevel"),
             "max": st.get("maxLevel"),
@@ -273,11 +295,11 @@ def compact_daily(entry: dict) -> dict:
     return strip_nulls(out)
 
 
-def compact_daily_summaries(data: dict | None) -> dict:
+def compact_daily_summaries(data: dict[str, Any] | None) -> dict[str, Any]:
     return {"days": [compact_daily(e) for e in (data or {}).get("data") or []]}
 
 
-def compact_stress(data: dict | None) -> dict:
+def compact_stress(data: dict[str, Any] | None) -> dict[str, Any]:
     v = (data or {}).get("values") or {}
     return strip_nulls(
         {
@@ -293,7 +315,7 @@ def compact_stress(data: dict | None) -> dict:
     )
 
 
-def compact_steps(data: dict | None) -> dict:
+def compact_steps(data: dict[str, Any] | None) -> dict[str, Any]:
     d = data or {}
     return strip_nulls(
         {
@@ -305,7 +327,7 @@ def compact_steps(data: dict | None) -> dict:
     )
 
 
-def compact_body_battery(data: dict | None) -> dict:
+def compact_body_battery(data: dict[str, Any] | None) -> dict[str, Any]:
     d = data or {}
     pts = []
     for row in d.get("bodyBatteryValuesArray") or []:
@@ -331,7 +353,7 @@ def compact_body_battery(data: dict | None) -> dict:
     )
 
 
-def compact_heart_rate(data: dict | None) -> dict:
+def compact_heart_rate(data: dict[str, Any] | None) -> dict[str, Any]:
     d = data or {}
     hourly: dict[int, list[float]] = {}
     for row in d.get("heartRateValues") or []:
@@ -349,7 +371,7 @@ def compact_heart_rate(data: dict | None) -> dict:
     )
 
 
-def compact_vo2(data: Any) -> dict:
+def compact_vo2(data: Any) -> dict[str, Any]:
     """VO2 max updates in a range (the API returns one entry per day it changed)."""
     items = data if isinstance(data, list) else [data] if data else []
     entries = []
@@ -365,7 +387,7 @@ def compact_vo2(data: Any) -> dict:
     return {"entries": entries} if entries else {"note": "No VO2 max data in range"}
 
 
-def compact_weight(data: dict | None) -> dict:
+def compact_weight(data: dict[str, Any] | None) -> dict[str, Any]:
     rows = (data or {}).get("dailyWeightSummaries") or []
     if not rows:
         return {"measurements": [], "note": "No weight entries in this range"}
@@ -384,24 +406,22 @@ BEST_EFFORTS = (  # (API field, label, distance in meters)
 )
 
 
-def type_key(a: dict) -> str | None:
+def type_key(a: dict[str, Any]) -> str | None:
     t = a.get("activityType") or a.get("activityTypeDTO") or {}
     return t.get("typeKey")
 
 
-def is_run(a: dict) -> bool:
+def is_run(a: dict[str, Any]) -> bool:
     key = type_key(a) or ""
     return "run" in key
 
 
-def _split(a: dict, kind: str) -> dict | None:
-    for s in a.get("splitSummaries") or []:
-        if s.get("splitType") == kind:
-            return s
-    return None
+def _split(a: dict[str, Any], kind: str) -> dict[str, Any] | None:
+    summaries: list[dict[str, Any]] = a.get("splitSummaries") or []
+    return next((s for s in summaries if s.get("splitType") == kind), None)
 
 
-def normalize_detail(d: dict) -> dict:
+def normalize_detail(d: dict[str, Any]) -> dict[str, Any]:
     """Reshape get_activity()'s nested response into the flat list-item shape."""
     s = dict(d.get("summaryDTO") or {})
     start = s.get("startTimeLocal")
@@ -423,7 +443,7 @@ def normalize_detail(d: dict) -> dict:
     return flat
 
 
-def compact_activity(a: dict, *, detail: bool = False) -> dict:
+def compact_activity(a: dict[str, Any], *, detail: bool = False) -> dict[str, Any]:
     key = type_key(a)
     dist = a.get("distance") if (a.get("distance") or 0) > 0 else None
     dur = a.get("duration")
@@ -439,10 +459,14 @@ def compact_activity(a: dict, *, detail: bool = False) -> dict:
         "pace" if not cycling else "speed": (pace_mi(speed) if not cycling else mph(speed)) if dist else None,
         "avg_hr": a.get("averageHR"),
         "max_hr": a.get("maxHR"),
-        "cadence_spm": round(a["averageRunningCadenceInStepsPerMinute"]) if a.get("averageRunningCadenceInStepsPerMinute") else None,
+        "cadence_spm": round(a["averageRunningCadenceInStepsPerMinute"])
+        if a.get("averageRunningCadenceInStepsPerMinute")
+        else None,
         "avg_power_w": round(a["avgPower"]) if a.get("avgPower") else None,
         "norm_power_w": round(a["normPower"]) if a.get("normPower") else None,
-        "elevation_gain": f"{feet(a['elevationGain'])} ft ({round(a['elevationGain'])} m)" if a.get("elevationGain") else None,
+        "elevation_gain": f"{feet(a['elevationGain'])} ft ({round(a['elevationGain'])} m)"
+        if a.get("elevationGain")
+        else None,
         "calories": round(a["calories"]) if a.get("calories") else None,
     }
     el, dr = a.get("elapsedDuration"), a.get("duration")
@@ -467,7 +491,9 @@ def compact_activity(a: dict, *, detail: bool = False) -> dict:
     zones = [a.get(f"hrTimeInZone_{i}") for i in range(1, 6)]
     if any(z is not None for z in zones):
         total = sum(z or 0 for z in zones) or 1
-        out["hr_zones"] = {f"Z{i}": f"{hm(z)} ({round(100 * z / total)}%)" for i, z in enumerate(zones, 1) if z is not None}
+        out["hr_zones"] = {
+            f"Z{i}": f"{hm(z)} ({round(100 * z / total)}%)" for i, z in enumerate(zones, 1) if z is not None
+        }
 
     run, walk = _split(a, "RWD_RUN"), _split(a, "RWD_WALK")
     if run and walk and (walk.get("duration") or 0) >= 120:
@@ -493,10 +519,10 @@ def compact_activity(a: dict, *, detail: bool = False) -> dict:
     return strip_nulls(out)
 
 
-def compact_activities(items: Any) -> dict:
+def compact_activities(items: Any) -> dict[str, Any]:
     rows = items if isinstance(items, list) else []
     return {"count": len(rows), "activities": [compact_activity(a) for a in rows]}
 
 
-def compact_activity_detail(d: dict) -> dict:
+def compact_activity_detail(d: dict[str, Any]) -> dict[str, Any]:
     return compact_activity(normalize_detail(d), detail=True)

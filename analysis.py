@@ -20,7 +20,7 @@ CTL_DAYS = 42
 # ------------------------------------------------------------------ helpers
 
 
-def act_date(a: dict) -> date | None:
+def act_date(a: dict[str, Any]) -> date | None:
     s = a.get("startTimeLocal")
     if not s:
         return None
@@ -30,7 +30,7 @@ def act_date(a: dict) -> date | None:
         return None
 
 
-def daily_loads(activities: list[dict]) -> dict[date, float]:
+def daily_loads(activities: list[dict[str, Any]]) -> dict[date, float]:
     out: dict[date, float] = {}
     for a in activities:
         d, load = act_date(a), a.get("activityTrainingLoad")
@@ -105,11 +105,16 @@ def snapshot(daily: dict[date, float], end: date) -> dict[str, Any]:
         "weekly_avg_last_28d": round(chronic_weekly),
         "acute_chronic_ratio": round(ratio, 2) if ratio is not None else None,
         "acute_chronic_read": acwr_label(ratio),
-        "note": "Garmin training-load units (EPOC-based), not TSS. Ratio bands are rough rules of thumb, not medical advice.",
+        "note": (
+            "Garmin training-load units (EPOC-based), not TSS. "
+            "Ratio bands are rough rules of thumb, not medical advice."
+        ),
     }
 
 
-def weekly_table(activities: list[dict], end: date, weeks: int = 8, current_label: str = " (this week)") -> list[dict[str, Any]]:
+def weekly_table(
+    activities: list[dict[str, Any]], end: date, weeks: int = 8, current_label: str = " (this week)"
+) -> list[dict[str, Any]]:
     first = monday(end) - timedelta(weeks=weeks - 1)
     buckets: dict[date, dict[str, Any]] = {
         first + timedelta(weeks=i): {"runs": 0, "meters": 0.0, "secs": 0.0, "load": 0.0, "longest": 0.0, "other": 0}
@@ -144,7 +149,7 @@ def weekly_table(activities: list[dict], end: date, weeks: int = 8, current_labe
     return [fmt.strip_nulls(r) for r in rows]
 
 
-def training_load_report(activities: list[dict], end: date, days: int = 14, weeks: int = 8) -> dict[str, Any]:
+def training_load_report(activities: list[dict[str, Any]], end: date, days: int = 14, weeks: int = 8) -> dict[str, Any]:
     daily = daily_loads(activities)
     snap = snapshot(daily, end)
     recent = []
@@ -154,7 +159,11 @@ def training_load_report(activities: list[dict], end: date, days: int = 14, week
         for a in activities:
             if act_date(a) != d:
                 continue
-            size = fmt.dist_str(a["distance"]).split(" (")[0] if (a.get("distance") or 0) > 0 else fmt.hm(a.get("duration"))
+            size = (
+                (fmt.dist_str(a["distance"]) or "").split(" (")[0]
+                if (a.get("distance") or 0) > 0
+                else fmt.hm(a.get("duration"))
+            )
             names.append(f"{a.get('activityName') or fmt.type_key(a)} ({size})")
         row: dict[str, Any] = {"date": d.isoformat(), "load": round(daily.get(d, 0))}
         if names:
@@ -172,12 +181,12 @@ def training_load_report(activities: list[dict], end: date, days: int = 14, week
 
 def readiness(
     *,
-    sleep: dict | None,
-    hrv: dict | None,
+    sleep: dict[str, Any] | None,
+    hrv: dict[str, Any] | None,
     resting_hr: int | None,
     resting_hr_7d: int | None,
     body_battery_high: int | None,
-    load: dict | None,
+    load: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Transparent rule-based read of recovery. Each signal adds -2..+1 to a score."""
     signals: list[dict[str, Any]] = []
@@ -191,7 +200,12 @@ def readiness(
     if sleep:
         sc = sleep.get("score")
         if sc is not None:
-            add("sleep score", sc, "good" if sc >= 85 else "fair" if sc >= 70 else "poor", 1 if sc >= 85 else 0 if sc >= 70 else -1)
+            add(
+                "sleep score",
+                sc,
+                "good" if sc >= 85 else "fair" if sc >= 70 else "poor",
+                1 if sc >= 85 else 0 if sc >= 70 else -1,
+            )
         total_h = _hours(sleep.get("total"))
         if total_h is not None and total_h < 6:
             add("sleep duration", sleep["total"], "short (<6h)", -1)
@@ -204,9 +218,19 @@ def readiness(
             add("HRV status", f"{hrv.get('last_night_avg_ms')} ms (range {hrv.get('balanced_range_ms')})", status, pts)
     if resting_hr and resting_hr_7d:
         diff = resting_hr - resting_hr_7d
-        add("resting HR", f"{resting_hr} bpm ({diff:+d} vs 7-day avg)", "elevated" if diff >= 4 else "normal", -1 if diff >= 4 else 0)
+        add(
+            "resting HR",
+            f"{resting_hr} bpm ({diff:+d} vs 7-day avg)",
+            "elevated" if diff >= 4 else "normal",
+            -1 if diff >= 4 else 0,
+        )
     if body_battery_high is not None:
-        add("body battery (peak)", body_battery_high, "well recharged" if body_battery_high >= 75 else "moderate" if body_battery_high >= 50 else "low", 1 if body_battery_high >= 75 else 0 if body_battery_high >= 50 else -1)
+        add(
+            "body battery (peak)",
+            body_battery_high,
+            "well recharged" if body_battery_high >= 75 else "moderate" if body_battery_high >= 50 else "low",
+            1 if body_battery_high >= 75 else 0 if body_battery_high >= 50 else -1,
+        )
     if load:
         tsb, ratio = load.get("form_tsb"), load.get("acute_chronic_ratio")
         if tsb is not None:
@@ -214,12 +238,22 @@ def readiness(
         if ratio is not None:
             add("acute:chronic load", ratio, load.get("acute_chronic_read", ""), -1 if ratio > 1.5 else 0)
 
-    verdict = "good to go" if score >= 1 else "normal" if score == 0 else "take it easier" if score == -1 else "prioritise recovery"
+    verdict = (
+        "good to go"
+        if score >= 1
+        else "normal"
+        if score == 0
+        else "take it easier"
+        if score == -1
+        else "prioritise recovery"
+    )
     return {
         "verdict": verdict,
         "score": score,
         "signals": signals,
-        "note": "Simple rule-based summary of your own Garmin data, not medical advice. Trust how you feel over any score.",
+        "note": (
+            "Simple rule-based summary of your own Garmin data, not medical advice. Trust how you feel over any score."
+        ),
     }
 
 
@@ -239,7 +273,7 @@ def _hours(text: str | None) -> float | None:
 # ------------------------------------------------------------------ race debrief
 
 
-def _effort_row(a: dict) -> dict[str, Any]:
+def _effort_row(a: dict[str, Any]) -> dict[str, Any]:
     speed, hr = a.get("averageSpeed"), a.get("averageHR")
     return fmt.strip_nulls(
         {
@@ -251,12 +285,16 @@ def _effort_row(a: dict) -> dict[str, Any]:
             "avg_hr": hr,
             "meters_per_beat": round(speed * 60 / hr, 2) if speed and hr else None,
             "load": round(a["activityTrainingLoad"]) if a.get("activityTrainingLoad") else None,
-            "event": (a.get("eventType") or {}).get("typeKey") if (a.get("eventType") or {}).get("typeKey") != "uncategorized" else None,
+            "event": (a.get("eventType") or {}).get("typeKey")
+            if (a.get("eventType") or {}).get("typeKey") != "uncategorized"
+            else None,
         }
     )
 
 
-def comparables(target: dict, history: list[dict], tolerance: float = 0.15, limit: int = 8) -> list[dict]:
+def comparables(
+    target: dict[str, Any], history: list[dict[str, Any]], tolerance: float = 0.15, limit: int = 8
+) -> list[dict[str, Any]]:
     tdist, tdate = target.get("distance") or 0, act_date(target)
     out = []
     for a in history:
@@ -273,7 +311,7 @@ def comparables(target: dict, history: list[dict], tolerance: float = 0.15, limi
     return out[:limit]
 
 
-def debrief(target: dict, history: list[dict], tolerance: float = 0.15) -> dict[str, Any]:
+def debrief(target: dict[str, Any], history: list[dict[str, Any]], tolerance: float = 0.15) -> dict[str, Any]:
     """`target` and `history` use the flat list-item shape (see fmt.normalize_detail)."""
     comps = comparables(target, history, tolerance)
     result: dict[str, Any] = {"race": fmt.compact_activity(target, detail=True)}
@@ -284,9 +322,10 @@ def debrief(target: dict, history: list[dict], tolerance: float = 0.15) -> dict[
         hrs = [a["averageHR"] for a in comps if a.get("averageHR")]
         mine = target.get("averageSpeed")
         avg_speed = sum(speeds) / len(speeds)
+        race_distance = (fmt.dist_str(target.get("distance")) or "").split(" (")[0]
         cmp: dict[str, Any] = {
             "similar_efforts_found": len(comps),
-            "distance_window": f"±{round(tolerance * 100)}% of {fmt.dist_str(target.get('distance')).split(' (')[0]}",
+            "distance_window": f"±{round(tolerance * 100)}% of {race_distance}",
             "recent_similar_efforts": [_effort_row(a) for a in comps],
         }
         if mine:
@@ -298,10 +337,15 @@ def debrief(target: dict, history: list[dict], tolerance: float = 0.15) -> dict[
         eff = [a["averageSpeed"] * 60 / a["averageHR"] for a in comps if a.get("averageHR")]
         if eff and mine and target.get("averageHR"):
             mine_eff = mine * 60 / target["averageHR"]
-            cmp["efficiency_vs_their_average"] = f"{round(100 * (mine_eff / (sum(eff) / len(eff)) - 1)):+d}% (metres per heartbeat)"
+            cmp["efficiency_vs_their_average"] = (
+                f"{round(100 * (mine_eff / (sum(eff) / len(eff)) - 1)):+d}% (metres per heartbeat)"
+            )
         result["compared_with"] = cmp
     else:
-        result["compared_with"] = {"similar_efforts_found": 0, "note": "No earlier non-treadmill runs within the distance window."}
+        result["compared_with"] = {
+            "similar_efforts_found": 0,
+            "note": "No earlier non-treadmill runs within the distance window.",
+        }
 
     if tdate:
         before = [a for a in history if (d := act_date(a)) and d < tdate]
@@ -318,5 +362,7 @@ def debrief(target: dict, history: list[dict], tolerance: float = 0.15) -> dict[
                 prior = [w.get("run_miles") or 0 for w in weeks[:-1]]
                 if prior and sum(prior) / len(prior) > 0:
                     pct = round(100 * (weeks[-1].get("run_miles", 0) / (sum(prior) / len(prior)) - 1))
-                    result["build_up"]["taper"] = f"mileage in race week before the start was {pct:+d}% vs the average of the 3 weeks prior"
+                    result["build_up"]["taper"] = (
+                        f"mileage in race week before the start was {pct:+d}% vs the average of the 3 weeks prior"
+                    )
     return result

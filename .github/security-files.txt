@@ -1,0 +1,12 @@
+^server\.py$
+^client\.py$
+^data\.py$
+^fit\.py$
+^tests/test_tools\.py$
+^tests/test_client\.py$
+^tests/conftest\.py$
+^pyproject\.toml$
+^requirements.*\.txt$
+^railway\.json$
+^\.github/
+^CLAUDE\.md$
