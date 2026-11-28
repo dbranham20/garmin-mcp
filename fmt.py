@@ -6,12 +6,13 @@ Every tool in server.py exposes ``raw=True`` to bypass these helpers.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, date, datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-USER_TZ = ZoneInfo(os.environ.get("USER_TZ", "America/New_York"))
+import config
+
+USER_TZ: ZoneInfo = config.user_tz()
 M_PER_MI = 1609.344
 
 # ------------------------------------------------------------------ time

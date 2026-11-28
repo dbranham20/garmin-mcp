@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import threading
 import zipfile
+import zlib
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from collections.abc import Callable
@@ -26,13 +28,17 @@ class FitError(RuntimeError):
 
 def extract_fit(blob: bytes) -> bytes:
     """Garmin's download endpoint returns a ZIP containing the .fit file; accept either form."""
-    if blob[:2] == b"PK":
+    if blob[:2] != b"PK":
+        return blob
+    try:
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
             names = [n for n in z.namelist() if n.lower().endswith(".fit")]
-            if not names:
-                raise FitError("ZIP contained no .fit file")
-            return z.read(names[0])
-    return blob
+            content = z.read(names[0]) if names else None
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError):
+        raise FitError("Could not open the downloaded ZIP file") from None
+    if content is None:
+        raise FitError("ZIP contained no .fit file")
+    return content
 
 
 @dataclass
@@ -58,8 +64,8 @@ def parse(blob: bytes) -> Parsed:
                     laps.append({f.name: f.value for f in frame.fields if f.value is not None})
                 elif frame.name == "session" and frame.has_field("sport"):
                     sport = str(frame.get_value("sport"))
-    except Exception as exc:  # corrupt/truncated file
-        raise FitError(f"Could not parse FIT file: {exc}") from exc
+    except Exception as exc:  # corrupt/truncated file; the parser's message can quote file contents
+        raise FitError("Could not parse FIT file") from exc
     records = [r for r in records if isinstance(r.get("timestamp"), datetime)]
     records.sort(key=lambda r: r["timestamp"])
     return Parsed(records=records, laps=laps, sport=sport)
@@ -271,14 +277,18 @@ def lap_table(parsed: Parsed) -> dict[str, Any]:
 # Small in-process LRU so laps + splits + debrief on one activity download the FIT once.
 _cache: OrderedDict[int, Parsed] = OrderedDict()
 _CACHE_MAX = 6
+_cache_lock = threading.Lock()  # tools run in worker threads
 
 
 def load(activity_id: int, fetch: Callable[[str], bytes]) -> Parsed:
-    if activity_id in _cache:
-        _cache.move_to_end(activity_id)
-        return _cache[activity_id]
+    with _cache_lock:
+        if activity_id in _cache:
+            _cache.move_to_end(activity_id)
+            return _cache[activity_id]
+    # Download and parse outside the lock, so one slow activity doesn't hold up the others.
     parsed = parse(fetch(f"/download-service/files/activity/{int(activity_id)}"))
-    _cache[activity_id] = parsed
-    while len(_cache) > _CACHE_MAX:
-        _cache.popitem(last=False)
+    with _cache_lock:
+        _cache[activity_id] = parsed
+        while len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
     return parsed
