@@ -174,6 +174,28 @@ def test_loopback_redirect_shows_a_warning(browser: TestClient) -> None:
     assert "program on this computer" in shown.text
 
 
+@pytest.mark.parametrize(
+    ("redirect", "origin"),
+    [
+        (CALLBACK, "https://claude.ai"),
+        ("http://localhost:3118/callback", "http://localhost:3118"),
+        ("http://127.0.0.1/callback", "http://127.0.0.1"),
+    ],
+)
+def test_consent_form_may_only_lead_to_the_waiting_return_address(
+    browser: TestClient, redirect: str, origin: str
+) -> None:
+    # Without the return address here, Chromium silently drops the redirect after Allow or Deny.
+    client_id = register(browser, redirect).json()["client_id"]
+    request_id = authorize(browser, client_id, redirect)
+    shown = browser.get("/connect", params={"request": request_id})
+    refused = browser.post("/connect", data={"request": request_id, "form_token": "guess"})
+    for reply in (shown, refused):  # the form is shown again after a mistake
+        policy = reply.headers["content-security-policy"]
+        assert f"form-action 'self' {origin};" in policy
+        assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy
+
+
 def test_changing_setup_secret_ends_every_connection(browser: TestClient) -> None:
     issued = tokens(browser)
     rotated = make_config(setup_secret="t" * 40)
