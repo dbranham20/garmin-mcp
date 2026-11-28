@@ -46,6 +46,8 @@ class FakeSession:
 
     def get(self, url: str, **kwargs: Any) -> Reply:
         self.gets.append({"url": url, **kwargs})
+        if self.error:
+            raise self.error
         if self.reject_once:
             self.reject_once = False
             return Reply(401)
@@ -140,7 +142,84 @@ def test_empty_responses_are_none(session: FakeSession, monkeypatch: pytest.Monk
     assert client.get("/a") is None
 
 
-def test_network_errors_raise(session: FakeSession) -> None:
-    session.error = requests.ConnectionError("down")
-    with pytest.raises(requests.ConnectionError):
+LEAKY = f"HTTPSConnectionPool(host='garmin.test'): url: /a?date=2025-04-16 header 'ApiKey {KEY}'"
+
+
+def assert_safe(error: BaseException) -> None:
+    text = str(error)
+    for private in (KEY, "garmin.test", "date=", "secret body"):
+        assert private not in text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [requests.ConnectionError(LEAKY), requests.Timeout(LEAKY), requests.exceptions.InvalidHeader(LEAKY)],
+)
+def test_network_errors_get_a_fixed_message(session: FakeSession, failure: Exception) -> None:
+    session.error = failure
+    with pytest.raises(client.GarminError, match="Could not reach Garmin") as caught:
         client.get("/a")
+    assert_safe(caught.value)
+    assert caught.value.__suppress_context__  # the original must not show up in a logged traceback either
+
+
+@pytest.mark.parametrize("method", [client.get, client.get_bytes])
+def test_network_errors_after_sign_in_are_replaced(session: FakeSession, method: Any) -> None:
+    client.get("/warm-up")
+    session.error = requests.ConnectionError(LEAKY)
+    with pytest.raises(client.GarminError, match="Could not reach Garmin") as caught:
+        method("/a")
+    assert_safe(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(403, "isn't allowed"), (404, "nothing for that request"), (429, "rate limit"), (500, "returned an error")],
+)
+def test_error_responses_never_include_the_body_or_path(
+    session: FakeSession, monkeypatch: pytest.MonkeyPatch, status: int, reason: str
+) -> None:
+    monkeypatch.setattr(session, "get", lambda url, **_: Reply(status, text="owner jane@example.com"))
+    with pytest.raises(client.GarminError, match=reason) as caught:
+        client.get("/private-path")
+    assert str(status) in str(caught.value)
+    assert "jane@" not in str(caught.value) and "private-path" not in str(caught.value)
+
+
+def test_a_reply_that_is_not_json_is_explained(session: FakeSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Html(Reply):
+        def json(self) -> Any:
+            raise requests.exceptions.JSONDecodeError("Expecting value", "<html>jane@example.com", 0)
+
+    monkeypatch.setattr(session, "get", lambda url, **_: Html())
+    with pytest.raises(client.GarminError, match="isn't JSON") as caught:
+        client.get("/a")
+    assert "jane@" not in str(caught.value)
+
+
+def test_an_unreadable_key_file_is_explained(
+    session: FakeSession, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("GARMIN_PERSONAL_API_KEY")
+    key_file = tmp_path / "key"
+    key_file.write_bytes(b"\xff\xfe\x00")
+    monkeypatch.setattr(client, "KEY_FILE", key_file)
+    with pytest.raises(client.GarminError, match="Could not read the API key file"):
+        client.get("/a")
+    assert not session.posts
+
+
+def test_location_fields_are_removed_before_caching(session: FakeSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    activity = {
+        "activityId": 1,
+        "startLatitude": 1.5,
+        "startLongitude": 2.5,
+        "endLatitude": 1.5,
+        "summaryDTO": {"maxLongitude": 2.5, "distance": 5000.0, "latestValue": 40},
+        "geoPolylineDTO": {"polyline": [{"lat": 1.5, "lon": 2.5}]},
+        "points": [{"decimalLatitude": 1.5, "lat": 1.5, "lng": 2.5, "startPoint": {}, "elevationGain": 3}],
+    }
+    clean = {"activityId": 1, "summaryDTO": {"distance": 5000.0, "latestValue": 40}, "points": [{"elevationGain": 3}]}
+    monkeypatch.setattr(session, "get", lambda url, **_: Reply(200, activity))
+    assert client.get("/a") == clean
+    assert client.get("/a") == clean  # the cached copy is clean too

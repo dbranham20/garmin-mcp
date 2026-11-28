@@ -3,30 +3,35 @@
 Auth: a Personal API key (https://connect.garmin.com/app/settings/personalApiToken) is exchanged for a
 24-hour bearer token (see client.py). Nothing is ever written back to Garmin.
 
-Every data tool returns compact, readable JSON by default; pass raw=true for Garmin's full response.
+Every data tool returns compact, readable JSON by default; pass raw=true for Garmin's full response (location
+fields are always removed). Tools are written as plain functions and registered with @read_tool, which runs
+them in a worker thread so a slow Garmin call can't stall other requests.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from functools import partial, wraps
 from typing import Any
 
+from anyio import to_thread
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 import analysis
 import client
+import config
 import data
 import fit
 import fmt
 from client import GarminError
 
-HTTP_MODE = os.environ.get("MCP_TRANSPORT", "stdio").lower() in ("http", "streamable-http")
-SECRET = os.environ.get("MCP_SECRET", "").strip()
+HTTP_MODE = config.env("MCP_TRANSPORT", "stdio").lower() in ("http", "streamable-http")
+SECRET = config.env("MCP_SECRET")
 if HTTP_MODE:
     # The secret path segment is the only thing protecting your health data, so insist on a strong one.
     if len(SECRET) < 32 or not re.fullmatch(r"[A-Za-z0-9_-]+", SECRET):
@@ -34,14 +39,26 @@ if HTTP_MODE:
             "MCP_SECRET must be at least 32 characters of A-Z a-z 0-9 _ - when MCP_TRANSPORT=http. "
             'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
         )
+    DOMAIN = config.public_domain()
+    if not DOMAIN:
+        config.log.warning(
+            "Neither RAILWAY_PUBLIC_DOMAIN nor MCP_DOMAIN is set: only /health will answer. "
+            "Generate a domain for the service, then redeploy."
+        )
     mcp = FastMCP(
         "garmin-personal",
         host="0.0.0.0",  # noqa: S104 - Railway routes traffic to the container; MCP_SECRET protects the path
-        port=int(os.environ.get("PORT", "8000")),
+        port=config.port(),
         streamable_http_path=f"/{SECRET}/mcp",
         stateless_http=True,
         # WARNING keeps uvicorn from access-logging request paths, which contain the secret.
         log_level="WARNING",
+        # Reject requests addressed to any other host name (DNS rebinding). No domain means no host is allowed.
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[DOMAIN] if DOMAIN else [],
+            allowed_origins=[f"https://{DOMAIN}"] if DOMAIN else [],
+        ),
     )
 else:
     mcp = FastMCP("garmin-personal")
@@ -50,6 +67,17 @@ Result = dict[str, Any]
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
 MAX_RANGE_DAYS = 366
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def read_tool[**P](fn: Callable[P, Result]) -> Callable[P, Result]:
+    """Register `fn` as a read-only tool that runs in a worker thread. Returns `fn` unchanged."""
+
+    @wraps(fn)  # the model sees fn's name, docstring and arguments
+    async def run(*args: P.args, **kwargs: P.kwargs) -> Result:
+        return await to_thread.run_sync(partial(fn, *args, **kwargs))
+
+    mcp.tool(annotations=READ_ONLY)(run)
+    return fn
 
 
 # ------------------------------------------------------------------ helpers
@@ -90,7 +118,7 @@ def _each(fn: Callable[[Any], Result]) -> Callable[[Any], Result]:
 # ------------------------------------------------------------------ basic tools
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def today() -> Result:
     """Today's date and time in the user's timezone (set USER_TZ on the server; default America/New_York)."""
     n = fmt.now_local()
@@ -102,13 +130,13 @@ def today() -> Result:
     }
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_profile(raw: bool = False) -> Result:
     """User profile settings (units, birth year, etc.)."""
     return _wrap(raw, client.get("/userprofile-service/userprofile/settings"), fmt.shrink)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_daily_summaries(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Daily wellness summaries for an inclusive date range (YYYY-MM-DD).
 
@@ -118,7 +146,7 @@ def get_daily_summaries(start_date: str, end_date: str, raw: bool = False) -> Re
     return _wrap(raw, data.daily_range(s, e), fmt.compact_daily_summaries)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_sleep(day: str, raw: bool = False) -> Result:
     """Sleep for the night ending on this date: score, stages, bed/wake times, SpO2, respiration, Garmin's feedback."""
     d = _d(day)
@@ -126,27 +154,27 @@ def get_sleep(day: str, raw: bool = False) -> Result:
     return _wrap(raw, payload, lambda p: fmt.compact_sleep(p) or {"note": f"No sleep recorded for {d}"})
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_sleep_summaries(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Per-night sleep summaries for an inclusive date range. Nights with no data are omitted."""
     s, e = _range(start_date, end_date)
     return _wrap(raw, data.sleep_range(s, e), fmt.compact_sleep_range)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_hrv(day: str, raw: bool = False) -> Result:
     """HRV summary for one date (overnight average, weekly average, baseline status)."""
     return _wrap(raw, client.get(f"/hrv-service/hrv/{_d(day)}"), fmt.shrink)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_hrv_summaries(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Daily HRV summaries for a date range: last-night average, weekly average, balanced range and status."""
     s, e = _range(start_date, end_date)
     return _wrap(raw, data.hrv_range(s, e), fmt.compact_hrv_summaries)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_body_battery(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Body Battery for a date range: charged/drained, daily high/low/latest, and the intraday curve."""
     s, e = _range(start_date, end_date)
@@ -156,53 +184,53 @@ def get_body_battery(start_date: str, end_date: str, raw: bool = False) -> Resul
     return _wrap(raw, payload, _each(fmt.compact_body_battery))
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_stress(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Daily stress for a date range: overall level and minutes spent resting / low / medium / high."""
     s, e = _range(start_date, end_date)
     return _wrap(raw, client.get(f"/usersummary-service/stats/stress/daily/{s}/{e}"), _each(fmt.compact_stress))
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_steps(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Daily steps, goal and distance for a date range."""
     s, e = _range(start_date, end_date)
     return _wrap(raw, client.get(f"/usersummary-service/stats/steps/daily/{s}/{e}"), _each(fmt.compact_steps))
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_heart_rate(day: str, raw: bool = False) -> Result:
     """Heart rate for one date: resting, 7-day resting average, min/max, and hourly averages."""
     return _wrap(raw, data.heart_rate(_d(day)), fmt.compact_heart_rate)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_heart_rate_zones(raw: bool = False) -> Result:
     """Configured heart-rate zones."""
     return _wrap(raw, client.get("/biometric-service/heartRateZones/v2"), fmt.shrink)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_vo2_max(start_date: str, end_date: str, raw: bool = False) -> Result:
     """VO2 max estimates (days when the estimate changed) for a date range."""
     s, e = _range(start_date, end_date)
     return _wrap(raw, client.get(f"/metrics-service/metrics/maxmet/daily/{s}/{e}"), fmt.compact_vo2)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_spo2(day: str, raw: bool = False) -> Result:
     """Pulse-ox / SpO2 for one date."""
     return _wrap(raw, client.get(f"/wellness-service/wellness/daily/spo2acclimation/{_d(day)}"), fmt.shrink)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_weight(start_date: str, end_date: str, raw: bool = False) -> Result:
     """Weight and body-composition measurements for a date range."""
     s, e = _range(start_date, end_date)
     return _wrap(raw, client.get(f"/weight-service/weight/range/{s}/{e}", {"includeAll": "true"}), fmt.compact_weight)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_fitness_age(day: str, raw: bool = False) -> Result:
     """Fitness age for one date."""
     return _wrap(raw, client.get(f"/fitnessage-service/fitnessage/v2/{_d(day)}"), fmt.shrink)
@@ -211,7 +239,7 @@ def get_fitness_age(day: str, raw: bool = False) -> Result:
 # ------------------------------------------------------------------ activities
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def search_activities(
     start: int = 0,
     limit: int = 20,
@@ -235,20 +263,20 @@ def search_activities(
     return _wrap(raw, payload, fmt.compact_activities)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_activity(activity_id: int, raw: bool = False) -> Result:
     """Summary of one activity by ID (from search_activities): pace, HR, power, effort, run/walk split, RPE."""
     return _wrap(raw, data.activity_detail(activity_id), fmt.compact_activity_detail)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_activity_laps(activity_id: int) -> Result:
     """Per-lap table for an activity (distance, time, pace, HR, power, cadence, climb), read from its FIT file."""
     parsed = fit.load(activity_id, client.get_bytes)
     return {"activity_id": activity_id, **fit.lap_table(parsed)}
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_activity_splits(activity_id: int, unit: str = "mile") -> Result:
     """Per-mile (unit='mile') or per-km (unit='km') splits with pace, HR, power, cadence and climb, plus a
     first-half vs second-half comparison that shows whether you faded. Built from the activity's FIT file."""
@@ -265,7 +293,7 @@ def _load_window(today_: date, back_days: int = 150) -> list[dict[str, Any]]:
     return data.activities(today_ - timedelta(days=back_days), today_)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def get_training_load(days: int = 14, weeks: int = 8) -> Result:
     """Training load picture: fitness (CTL), fatigue (ATL), form (TSB), acute:chronic load ratio, weekly mileage and
     load for the last N weeks, and day-by-day load. Uses Garmin's per-activity training load."""
@@ -274,7 +302,7 @@ def get_training_load(days: int = 14, weeks: int = 8) -> Result:
     return analysis.training_load_report(_load_window(end), end, days=days, weeks=weeks)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def morning_readiness(day: str | None = None) -> Result:
     """One-call recovery read for today (or a given date): last night's sleep, HRV status, resting HR vs your
     7-day average, Body Battery, and training form, with a simple rule-based verdict and the reasons behind it."""
@@ -335,7 +363,7 @@ def morning_readiness(day: str | None = None) -> Result:
     return fmt.strip_nulls(out)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def race_debrief(activity_id: int | None = None, tolerance_percent: int = 15, include_splits: bool = True) -> Result:
     """Debrief a race or long effort: headline stats, how it compares with your earlier runs of similar distance
     (pace, heart rate, efficiency, rank), the build-up and taper before it, and (from the FIT file) per-mile pacing and
@@ -365,7 +393,7 @@ def race_debrief(activity_id: int | None = None, tolerance_percent: int = 15, in
     return out
 
 
-@mcp.tool(annotations=READ_ONLY)
+@read_tool
 def recent_overview(days: int = 7) -> Result:
     """One-call snapshot of the last N days (max 30): daily summaries, sleep, HRV and activities, in compact form."""
     days = min(max(1, days), 30)
