@@ -477,8 +477,8 @@ def create_app(cfg: config.Config | None = None) -> Starlette:
 
 
 # The local server, for Claude Desktop and Claude Code over stdio. It has no sign-in: only programs on this
-# computer can reach it.
-mcp = _add_tools(FastMCP(config.DEFAULT_NAME))
+# computer can reach it. It is built on import, so its log level applies to the HTTP server as well.
+mcp = _add_tools(FastMCP(config.DEFAULT_NAME, log_level="WARNING"))
 
 
 if __name__ == "__main__":

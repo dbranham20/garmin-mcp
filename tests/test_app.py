@@ -105,3 +105,10 @@ def test_unknown_routes_are_404(browser: TestClient) -> None:
 def test_health_answers_any_host_name(browser: TestClient) -> None:
     """Railway's health check uses its own host name."""
     assert browser.get("/health", headers={"Host": "healthcheck.railway.app"}).text == "ok"
+
+
+def test_the_mcp_library_does_not_log_at_info() -> None:
+    # Request paths carry one-time codes. Importing the server builds the local (stdio) server too, and the
+    # first FastMCP to start sets the log level for the whole process.
+    assert logging.getLogger().getEffectiveLevel() >= logging.WARNING
+    assert logging.getLogger("mcp.server.lowlevel.server").getEffectiveLevel() >= logging.WARNING
