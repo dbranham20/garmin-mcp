@@ -1,5 +1,5 @@
 anyio>=4
-mcp[cli]>=1.10,<2
+mcp[cli]>=1.10,<3
 pydantic>=2
 starlette>=0.37
 uvicorn>=0.29
